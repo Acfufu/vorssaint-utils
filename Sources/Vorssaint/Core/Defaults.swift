@@ -874,6 +874,10 @@ enum DefaultsKey {
     static let notchAgentsCodexProfiles = "notchAgentsCodexProfiles"
     static let notchAgentsOpenCode = "notchAgentsOpenCode"
     static let notchAgentsCopilot = "notchAgentsCopilot"
+    static let notchAgentsGemini = "notchAgentsGemini"
+    static let notchAgentsGeminiRoot = "notchAgentsGeminiRoot"
+    static let notchAgentsMagpie = "notchAgentsMagpie"
+    static let notchAgentsMagpiePort = "notchAgentsMagpiePort"
     static let notchAgentsCardOrder = "notchAgentsCardOrder"
     static let notchAgentsHiddenCards = "notchAgentsHiddenCards"
     static let notchAgentsPeriod = "notchAgentsPeriod"
@@ -1462,6 +1466,10 @@ enum Defaults {
         DefaultsKey.notchAgentsCodex: true,
         DefaultsKey.notchAgentsCodexProfiles: "",
         DefaultsKey.notchAgentsOpenCode: true,
+        DefaultsKey.notchAgentsGemini: true,
+        DefaultsKey.notchAgentsGeminiRoot: "",
+        DefaultsKey.notchAgentsMagpie: false,
+        DefaultsKey.notchAgentsMagpiePort: "3425",
         DefaultsKey.notchAgentsCopilot: true,
         DefaultsKey.notchAgentsCardOrder: "",
         DefaultsKey.notchAgentsHiddenCards: "",

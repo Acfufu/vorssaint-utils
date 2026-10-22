@@ -6,7 +6,7 @@ import Foundation
 /// The coding agents whose session logs the island reads. Their names are
 /// product names and stay untranslated.
 enum AgentProvider: String, CaseIterable, Identifiable, Codable {
-    case claude, codex, opencode, copilot
+    case claude, codex, opencode, copilot, gemini
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum AgentProvider: String, CaseIterable, Identifiable, Codable {
         case .codex: return "Codex"
         case .opencode: return "OpenCode"
         case .copilot: return "GitHub Copilot"
+        case .gemini: return "Gemini CLI"
         }
     }
 
@@ -25,11 +26,12 @@ enum AgentProvider: String, CaseIterable, Identifiable, Codable {
         case .codex: return "chevron.left.forwardslash.chevron.right"
         case .opencode: return "terminal"
         case .copilot: return "infinity"
+        case .gemini: return "sparkles"
         }
     }
 
     /// Whether the provider records a plan allowance in its local logs.
-    var reportsLimits: Bool { self != .copilot }
+    var reportsLimits: Bool { self != .copilot && self != .gemini }
 }
 
 /// Token counts in the shape both logs can be reduced to. `input` excludes
@@ -80,6 +82,8 @@ struct AgentUsageRecord: Equatable {
     var savings: Double
     /// Whether cost was reported directly by the provider rather than derived from list pricing.
     var reportedCost: Bool = false
+    /// A native response identity retained by document-based adapters.
+    var sourceID: String = ""
 
     init(provider: AgentProvider, date: Date, model: String, project: String, session: String,
          requests: Int = 1, tokens: AgentTokens, cost: Double?, savings: Double, reportedCost: Bool = false) {

@@ -115,7 +115,30 @@ final class AgentUsageService: ObservableObject {
     private var savedMark: Int?
     private var lastSave = Date.distantPast
 
-    private init() {}
+    private init() {
+        AgentConnectionsService.shared.onGeminiChange = { [weak self] records in
+            self?.receiveGemini(records)
+        }
+    }
+
+    private func receiveGemini(_ records: [AgentUsageRecord]) {
+        guard running else { return }
+        queue.async { [self] in
+            guard readerSession >= 0, enabled.contains(.gemini) else { return }
+            let source = "gemini-json-reader"
+            store.forget(files: [source])
+            let entries = records.map { record in
+                var current = record
+                let billable = AgentBillable(tokens: record.tokens)
+                let price = AgentPricing.cost(billable, model: record.model)
+                current.cost = price.cost
+                current.savings = price.savings
+                return AgentLogEntry.usage(key: record.sourceID, record: current, billable: billable)
+            }
+            store.apply(entries, file: source, provider: .gemini, tracksTurns: false, modified: Date())
+            schedulePublish()
+        }
+    }
 
     func syncWithPreferences() {
         CodexProfileLimitsService.shared.synchronize()
@@ -137,6 +160,7 @@ final class AgentUsageService: ObservableObject {
         }
         syncPrices()
         refreshClaudeLimits()
+        AgentConnectionsService.shared.synchronize()
     }
 
     /// Stops reading while the island is away, as with the display asleep or
@@ -149,6 +173,7 @@ final class AgentUsageService: ObservableObject {
         pageVisible = false
         guard running, !paused else { return }
         paused = true
+        AgentConnectionsService.shared.pause()
         cancelClaudeLimits()
         timer?.invalidate()
         timer = nil
@@ -163,6 +188,7 @@ final class AgentUsageService: ObservableObject {
     /// Reads what the agents wrote meanwhile, from where each log stopped.
     private func resume() {
         paused = false
+        AgentConnectionsService.shared.synchronize()
         startTimer()
         queue.async { [self] in
             guard readerSession >= 0 else { return }
@@ -175,6 +201,7 @@ final class AgentUsageService: ObservableObject {
     }
 
     func stop(keepingProgress keeps: Bool = true, pausingAccounts: Bool = true) {
+        AgentConnectionsService.shared.stop()
         if pausingAccounts { CodexProfileLimitsService.shared.pause() }
         pageVisible = false
         // A first read still going stops at its next chunk, so the wait

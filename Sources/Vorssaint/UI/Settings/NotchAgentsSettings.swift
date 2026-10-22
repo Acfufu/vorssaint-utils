@@ -45,10 +45,7 @@ struct NotchAgentsSettingsControls: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            providerRow(.claude, isOn: $claude)
-            providerRow(.codex, isOn: $codex)
-            providerRow(.opencode, isOn: $opencode)
-            providerRow(.copilot, isOn: $copilot)
+            AgentConnectionCenter()
             if codex { CodexAccountsSettings() }
 
             Divider()
