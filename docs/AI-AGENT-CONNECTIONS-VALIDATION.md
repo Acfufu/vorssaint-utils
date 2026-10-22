@@ -45,3 +45,24 @@ Private inspection outputs are ignored build artifacts, not publication/customer
 The native captures are Developer inspection views, not screenshots proving physical camera-cutout positioning. A fresh real Gemini task and its continuous updates were not exercised; revision/update behavior was verified with fixtures and the decoder was checked against the real historical file. No production release, OS-level notch positioning across displays, VoiceOver session, long-running soak or minimum-version macOS runtime certification was performed. Those claims must not be inferred from compilation, selftest or these screenshots.
 
 See [the connection contract](AI-AGENT-CONNECTIONS.md) for source semantics, payload shapes, failure behavior and the inspection command.
+
+## Recovery improvements — 2026-10-23
+
+This follow-up implements per-endpoint magpie retention, current endpoint errors, partial-availability status, failure backoff for partial connections, immediate retry on resume, 10-minute old-reading labels and original dates for earlier-day summaries. It also fixes Gemini last-success timestamps and deterministic, window-bounded retained counters after directory failures. Preview preferences now use a process-specific test namespace.
+
+Validation on Mac17,4 / macOS 27.0.1, MacOSX26 SDK:
+
+- `VORSSAINT_BUILD_JOBS=2 ./build.sh --test-suite=agents`: **893 checks passed**.
+- `./build/metrics-tests --suite=localization --suite=settings`: **8,352 + 534 checks passed**.
+- Developer build and `--selftest`: passed. Relevant build/test logs contain no compiler warnings.
+- HTTP-stub lifecycle tests: initial success, partial access denial retaining prior ledger, total outage preserving counters with current errors, pause/resume recovery, valid empty responses clearing rows, source changes clearing prior data, and stale/error precedence.
+- Gemini fixtures: successive JSONL revisions, trailing partial line, committed bad line, recovery without duplicates, successful modification timestamps, pause/resume, and cache expiration after 91 days even when directory reads fail. These are fixture tests, not a fresh live Gemini inference.
+
+The live-local probe again reached all three magpie endpoints, retrieving 20 recent rows, a ledger total of 1,283 and 9 quota cards on the final follow-up capture. These are dated, changing readings; the independent gateway summary remained zero. Gemini still had no current-window records; its real historical document decoded to 6,371 tokens. No paid inference was started and no external tool configuration was written.
+
+Native outputs are ignored local build artifacts under `build/ai-connections-recovery/`:
+
+- `connections-native.png`, `island-gateway-native.png`, `live-inspection.json`: real local read-only inspection.
+- `simulated-offline-native.png` (360 points), `simulated-partial-native.png` (390), `simulated-stale-native.png` (500), `simulated-offline-wide-native.png` (600): production native card rendering with **simulated** failure/age state and retained live counters. Each visibly carries a SIMULATED label. These validate presentation, not a real outage or access denial. The previous-day timestamp is simulated too.
+
+The first capture exposed duplicate compact error/old-reading labels. Those were removed before final Developer rebuild and recapture. Physical notch positioning, multiple displays, VoiceOver, a live new Gemini task, and long-running soak remain outside this validation. No push or release.

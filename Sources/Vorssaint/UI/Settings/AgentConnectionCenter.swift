@@ -133,11 +133,17 @@ struct MagpieUsageDetails: View {
     private var text: AgentConnectionStrings { AgentConnectionStrings(language: l10n.language) }
     private var agents: NotchAgentStrings { FeatureStrings.notchAgents(l10n.language) }
     var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            details(now: context.date)
+        }
+    }
+
+    private func details(now: Date) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let totals = reading.totals {
                 HStack(spacing: 18) {
                     VStack(alignment: .leading) {
-                        Text(agents.today + " · Token").font(.caption).foregroundStyle(.secondary)
+                        Text((reading.summaryUpdatedAt.map { Calendar.current.isDate($0, inSameDayAs: now) } == true ? agents.today : text[.lastRead]) + " · Token").font(.caption).foregroundStyle(.secondary)
                         Text(AgentFormat.tokens(totals.tokens)).font(.title3.monospacedDigit())
                     }
                     VStack(alignment: .leading) {
@@ -146,17 +152,13 @@ struct MagpieUsageDetails: View {
                             .font(.title3.monospacedDigit())
                     }
                 }
-            } else { Text(text.status(reading.summaryHealth)).foregroundStyle(.secondary) }
-            HStack {
-                Text(text[.lastRead])
-                Text(reading.checkedAt, style: .relative)
-            }.font(.caption).foregroundStyle(.secondary)
+            }
+            endpointStatus(reading.summaryHealth, updatedAt: reading.summaryUpdatedAt, now: now)
             if !compact {
                 Divider()
                 Text(text[.requests]).font(.subheadline.weight(.medium))
-                if reading.requestsHealth != .ready {
-                    Text(text.status(reading.requestsHealth)).font(.caption).foregroundStyle(.secondary)
-                } else if reading.requests.isEmpty {
+                endpointStatus(reading.requestsHealth, updatedAt: reading.requestsUpdatedAt, now: now)
+                if reading.requestsHealth == .ready && reading.requests.isEmpty {
                     Text(text[.noData]).font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(Array(reading.requests.prefix(20).enumerated()), id: \.offset) { _, row in
@@ -175,9 +177,9 @@ struct MagpieUsageDetails: View {
                     Divider()
                 }
                 Text(text[.quotas]).font(.subheadline.weight(.medium))
-                if reading.quotas.isEmpty {
-                    Text(reading.quotasHealth == .ready ? text[.noLimits] : text.status(reading.quotasHealth))
-                        .font(.caption).foregroundStyle(.secondary)
+                endpointStatus(reading.quotasHealth, updatedAt: reading.quotasUpdatedAt, now: now)
+                if reading.quotasHealth == .ready && reading.quotas.isEmpty {
+                    Text(text[.noLimits]).font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(reading.quotas) { quota in
                     VStack(alignment: .leading, spacing: 5) {
@@ -195,7 +197,7 @@ struct MagpieUsageDetails: View {
                         }
                         if let date = quota.readAt ?? quota.asOf {
                             HStack {
-                                if Date().timeIntervalSince(date) > 600 { Text(text[.stale]) }
+                                if now.timeIntervalSince(date) > 600 { Text(text[.stale]) }
                                 Text(date, style: .relative)
                             }.font(.caption2).foregroundStyle(.secondary)
                         }
@@ -203,6 +205,22 @@ struct MagpieUsageDetails: View {
                 }
             }
         }
+    }
+
+    private func endpointStatus(_ health: AgentConnectionHealth, updatedAt: Date?, now: Date) -> some View {
+        let display = MagpieUsageReading.displayHealth(health, updatedAt: updatedAt, now: now)
+        return VStack(alignment: .leading, spacing: 2) {
+            if display != .ready {
+                Text(text.status(display)).foregroundStyle(.orange)
+            }
+            if let date = updatedAt {
+                HStack {
+                    Text(display == .ready || display == .stale ? text[.lastRead] : text[.stale])
+                    if !Calendar.current.isDate(date, inSameDayAs: now) { Text(date, style: .date) }
+                    Text(date, style: .relative)
+                }.foregroundStyle(.secondary)
+            }
+        }.font(.caption)
     }
 }
 

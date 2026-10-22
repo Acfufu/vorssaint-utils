@@ -19,7 +19,7 @@ enum AgentConnectionsProbe {
         app.setActivationPolicy(.regular)
         let delegate = Delegate()
         app.delegate = delegate
-        let domain = "com.vorssaint.tests.agent-connections-preview"
+        let domain = "com.vorssaint.tests.agent-connections-preview.\(ProcessInfo.processInfo.processIdentifier)"
         let defaults = UserDefaults(suiteName: domain)!
         defaults.removePersistentDomain(forName: domain)
         defaults.register(defaults: Defaults.registeredDefaults)
@@ -78,22 +78,31 @@ enum AgentConnectionsProbe {
                     onOpen: {})
                     .padding(14).frame(width: 500).foregroundStyle(.white)
                     .background(Color.black).preferredColorScheme(.dark)
-                let cardHost = NSHostingView(rootView: card)
-                let cardWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 178),
-                    styleMask: [.borderless], backing: .buffered, defer: false)
-                cardWindow.contentView = cardHost
-                cardWindow.orderFront(nil)
-                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-                cardHost.layoutSubtreeIfNeeded()
-                if let bitmap = cardHost.bitmapImageRepForCachingDisplay(in: cardHost.bounds) {
-                    cardHost.effectiveAppearance.performAsCurrentDrawingAppearance {
-                        cardHost.cacheDisplay(in: cardHost.bounds, to: bitmap)
-                    }
-                    if let png = bitmap.representation(using: .png, properties: [:]) {
-                        try png.write(to: folder.appendingPathComponent("island-gateway-native.png"))
+                try capture(card, width: 500, height: 178,
+                            to: folder.appendingPathComponent("island-gateway-native.png"))
+                if CommandLine.arguments.contains("--capture-recovery-scenarios"), let gateway {
+                    for (name, health, width) in [("offline", AgentConnectionHealth.offline, 360.0),
+                                                  ("partial", .unauthorized, 390.0),
+                                                  ("stale", .ready, 500.0),
+                                                  ("offline-wide", .offline, 600.0)] {
+                        let failed = MagpieUsageReading(totals: nil, requests: [], requestCount: nil, quotas: [],
+                            checkedAt: Date(), summaryHealth: health,
+                            requestsHealth: name == "partial" ? .ready : health, quotasHealth: health)
+                        var scenario = failed.retainingSuccessfulData(from: gateway)
+                        if name == "stale" {
+                            scenario = gateway
+                            scenario.summaryUpdatedAt = Date().addingTimeInterval(-86_400)
+                        }
+                        let view = VStack(alignment: .leading, spacing: 8) {
+                            Text("SIMULATED · " + name + " · live counters retained")
+                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
+                            NotchAgentGatewayCard(reading: scenario, health: scenario.health, onOpen: {})
+                        }.padding(14).frame(width: width).foregroundStyle(.white)
+                            .background(Color.black).preferredColorScheme(.dark)
+                        try capture(view, width: width, height: 200,
+                                    to: folder.appendingPathComponent("simulated-\(name)-native.png"))
                     }
                 }
-                cardWindow.orderOut(nil)
                 // Explicit validation also decodes the oldest local JSON
                 // document outside the UI's 91-day range. Its counters remain
                 // separate and never enter the current usage snapshot.
@@ -137,5 +146,26 @@ enum AgentConnectionsProbe {
         defaults.removePersistentDomain(forName: domain)
         exit(0)
     }
+    private static func capture<Content: View>(_ content: Content, width: CGFloat, height: CGFloat, to file: URL) throws {
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        host.layoutSubtreeIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        host.effectiveAppearance.performAsCurrentDrawingAppearance {
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+        }
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try png.write(to: file)
+    }
+
 }
 #endif

@@ -13,6 +13,7 @@ final class AgentConnectionsService: ObservableObject {
     var onGeminiChange: (([AgentUsageRecord]) -> Void)?
     private let queue = DispatchQueue(label: "com.vorssaint.agent-connections", qos: .utility)
     private let client = MagpieReadOnlyClient()
+    private let gatewaySession: URLSession?
     private let defaults: UserDefaults
     private let home: URL
     private var scanner = GeminiReader.Scanner()
@@ -32,7 +33,9 @@ final class AgentConnectionsService: ObservableObject {
     }
     private var readCancellation = ReadCancellation()
 
-    init(defaults: UserDefaults = .standard, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    init(defaults: UserDefaults = .standard, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         gatewaySession: URLSession? = nil) {
+        self.gatewaySession = gatewaySession
         self.defaults = defaults
         self.home = home
     }
@@ -79,6 +82,7 @@ final class AgentConnectionsService: ObservableObject {
         timer = nil
         request?.cancel()
         request = nil
+        gatewayAttempt = .distantPast
     }
 
     func refresh(force: Bool = false) {
@@ -135,22 +139,19 @@ final class AgentConnectionsService: ObservableObject {
         gatewayAttempt = Date()
         let version = revision
         setGateway(AgentConnectionStatus(id: "magpie", health: .checking, location: endpoint.absoluteString,
-            checkedAt: gatewayAttempt, updatedAt: snapshot.magpie?.checkedAt))
-        request = Task { @MainActor [weak self, client] in
-            let reading = await client.read(base: endpoint)
+            checkedAt: gatewayAttempt, updatedAt: snapshot.magpie?.summaryUpdatedAt))
+        request = Task { @MainActor [weak self, client, gatewaySession] in
+            let reading = await client.read(base: endpoint, using: gatewaySession)
             guard !Task.isCancelled else { return }
             do {
                 guard let self, self.active, self.revision == version else { return }
                 self.request = nil
-                let health: AgentConnectionHealth = [reading.summaryHealth, reading.requestsHealth, reading.quotasHealth]
-                    .contains(.ready) ? .ready : reading.summaryHealth
-                self.gatewayFailures = health == .ready ? 0 : self.gatewayFailures + 1
-                // Preserve the last successful payload on disconnection, while
-                // the source status says why it is no longer current.
-                if health == .ready { self.snapshot.magpie = reading }
+                let health = reading.health
+                self.gatewayFailures = reading.allEndpointsReady ? 0 : self.gatewayFailures + 1
+                self.snapshot.magpie = reading.retainingSuccessfulData(from: self.snapshot.magpie)
                 self.setGateway(AgentConnectionStatus(id: "magpie", health: health,
                     location: endpoint.absoluteString, checkedAt: reading.checkedAt,
-                    updatedAt: self.snapshot.magpie?.checkedAt, records: reading.requests.count))
+                    updatedAt: self.snapshot.magpie?.summaryUpdatedAt, records: self.snapshot.magpie?.requests.count ?? 0))
             }
         }
     }

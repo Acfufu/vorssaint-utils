@@ -9,6 +9,7 @@ enum AgentConnectionTests {
         scanner(suite)
         lifecycle(suite)
         gateway(suite)
+        gatewayRecovery(suite)
         for language in AppLanguage.allCases {
             let words = AgentConnectionStrings.catalog[language] ?? []
             suite.expect(words.count == AgentConnectionStrings.Key.allCases.count && words.allSatisfy { !$0.isEmpty },
@@ -85,13 +86,45 @@ enum AgentConnectionTests {
             let corrected = scanner.read(root: root, now: now)
             suite.expect(corrected.records.reduce(0) { $0 + $1.tokens.input } == 70,
                          "an atomically replaced Gemini document replaces its previous contribution")
+            let successfulTime = corrected.status.updatedAt
             try Data("{partial".utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(60)], ofItemAtPath: file.path)
             let broken = scanner.read(root: root, now: now)
             suite.expect(broken.status.health == .unreadable && broken.records == corrected.records,
                          "an incomplete Gemini write preserves last good counters and reports unreadable")
+            suite.expect(broken.status.updatedAt == successfulTime,
+                         "a malformed Gemini rewrite does not advance the last successful update time")
             try FileManager.default.removeItem(at: file)
             suite.expect(scanner.read(root: root, now: now).records.isEmpty,
                          "removing a Gemini source removes its contribution")
+            let stream = chats.appendingPathComponent("session-stream.jsonl")
+            let header = "{\"sessionId\":\"stream\"}\n"
+            let message = "{\"id\":\"reply\",\"type\":\"gemini\",\"timestamp\":\"\(stamp)\",\"tokens\":{\"input\":100}}\n"
+            try Data((header + message).utf8).write(to: stream)
+            suite.expect(scanner.read(root: root, now: now).records.first?.tokens.input == 100,
+                         "a new Gemini JSONL response appears on the next scan")
+            let patch = "{\"$patch\":{\"id\":\"reply\",\"tokens\":{\"input\":80}}}\n"
+            try Data((header + message + patch + "{\"$patch\":").utf8).write(to: stream)
+            let growing = scanner.read(root: root, now: now)
+            suite.expect(growing.status.health == .ready && growing.records.count == 1 && growing.records.first?.tokens.input == 80,
+                         "streaming Gemini revisions replace usage and ignore an uncommitted trailing fragment")
+            try Data((header + message + patch + "bad committed line\n").utf8).write(to: stream)
+            let failedStream = scanner.read(root: root, now: now)
+            suite.expect(failedStream.status.health == .unreadable && failedStream.records == growing.records,
+                         "a committed bad JSONL line preserves the last complete reading")
+            try Data((header + message).utf8).write(to: stream, options: .atomic)
+            suite.expect(scanner.read(root: root, now: now).records.first?.tokens.input == 100,
+                         "a repaired Gemini stream recovers without double-counting old revisions")
+            let old = scanner.read(root: root, now: now.addingTimeInterval(92 * 86_400))
+            suite.expect(old.records.isEmpty && old.status.health == .noData,
+                         "unchanged cached records age out of the Gemini accounting window")
+            let savedChats = root.appendingPathComponent("saved-chats")
+            try FileManager.default.moveItem(at: chats, to: savedChats)
+            try Data().write(to: chats)
+            let directoryFailure = scanner.read(root: root, now: now.addingTimeInterval(92 * 86_400))
+            suite.expect(directoryFailure.status.health == .unreadable && directoryFailure.records.isEmpty
+                         && directoryFailure.status.updatedAt == old.status.updatedAt,
+                         "directory failures retain successful timestamps and cannot resurrect expired cached usage")
         } catch { suite.expect(false, "Gemini scanner fixture: \(error)") }
     }
 
@@ -130,6 +163,12 @@ enum AgentConnectionTests {
             service.pause()
             service.refresh(force: true)
             suite.expect(service.snapshot.gemini.count == 2, "pausing stops work and preserves the last snapshot")
+            try Data(String(decoding: session(input: 80), as: UTF8.self).replacingOccurrences(of: stamp, with: current).utf8)
+                .write(to: chats.appendingPathComponent("session-test.json"), options: .atomic)
+            service.synchronize()
+            pump { service.snapshot.gemini.reduce(0) { $0 + $1.tokens.input } == 70 }
+            suite.expect(service.snapshot.gemini.reduce(0) { $0 + $1.tokens.input } == 70,
+                         "resuming a paused source publishes changed Gemini counters once")
             defaults.set(false, forKey: DefaultsKey.notchAgentsGemini)
             service.synchronize()
             pump { service.snapshot.statuses.contains { $0.id == "gemini" && $0.health == .disabled } }
@@ -149,16 +188,24 @@ enum AgentConnectionTests {
     private final class GatewayProtocol: URLProtocol {
         static var reject = ""
         static var malformed = false
+        static var offline = false
+        static var empty = false
         static let lock = NSLock()
         static var urls: [URLRequest] = []
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
             Self.lock.withLock { Self.urls.append(request) }
+            if Self.offline {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+                return
+            }
             let path = request.url!.path
             let denied = Self.reject == path
             let body: String
             if Self.malformed { body = "{\"unexpected\":true}" }
+            else if Self.empty && path.hasSuffix("/requests") { body = #"{"rows":[],"total":0}"# }
+            else if Self.empty && path.hasSuffix("/quotas") { body = #"{"object":"list","data":[]}"# }
             else if path.hasSuffix("/requests") {
                 body = #"{"rows":[{"t":"2026-10-23T03:00:00Z","agent":"codex","provider":"openai","model":"example","in":10,"out":2,"cache_read":3,"cache_write":0,"priced":true,"cost":0.01}],"total":1}"#
             } else if path.hasSuffix("/quotas") {
@@ -213,4 +260,73 @@ enum AgentConnectionTests {
                      "a successful HTTP status with unrelated JSON is not a successful connection")
         GatewayProtocol.malformed = false
     }
+    private static func gatewayRecovery(_ suite: TestSuite) {
+        let domain = "com.vorssaint.tests.connections-recovery.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: domain)!
+        defaults.register(defaults: Defaults.registeredDefaults)
+        for feature in AppFeature.allCases { defaults.set(true, forKey: feature.availabilityKey) }
+        defaults.set(true, forKey: DefaultsKey.notchEnabled)
+        defaults.set(true, forKey: DefaultsKey.notchAgentsEnabled)
+        defaults.set(true, forKey: DefaultsKey.notchAgentsMagpie)
+        defaults.set(false, forKey: DefaultsKey.notchAgentsGemini)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatewayProtocol.self]
+        let session = URLSession(configuration: config)
+        let service = AgentConnectionsService(defaults: defaults, gatewaySession: session)
+        defer {
+            service.stop()
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: domain)
+            GatewayProtocol.reject = ""
+            GatewayProtocol.offline = false
+            GatewayProtocol.empty = false
+        }
+        service.synchronize()
+        pump { service.snapshot.magpie != nil }
+        guard let first = service.snapshot.magpie else {
+            suite.expect(false, "gateway coordinator publishes the initial reading")
+            return
+        }
+        suite.expect(first.health == .ready && first.summaryUpdatedAt != nil
+                     && first.requestsUpdatedAt != nil && first.quotasUpdatedAt != nil,
+                     "successful gateway endpoints each carry their own successful timestamp")
+        GatewayProtocol.reject = "/v1/magpie/usage/requests"
+        service.refresh(force: true)
+        pump { service.snapshot.magpie?.requestsHealth == .unauthorized }
+        let partial = service.snapshot.magpie
+        suite.expect(partial?.requests == first.requests && partial?.requestsUpdatedAt == first.requestsUpdatedAt
+                     && partial?.requestsHealth == .unauthorized && partial?.summaryHealth == .ready
+                     && service.snapshot.statuses.first { $0.id == "magpie" }?.health == .partial,
+                     "partial gateway denial retains only last successful requests and reports partial availability")
+        GatewayProtocol.offline = true
+        service.refresh(force: true)
+        pump { service.snapshot.magpie?.summaryHealth == .offline }
+        suite.expect(service.snapshot.magpie?.totals == partial?.totals
+                     && service.snapshot.magpie?.quotas == partial?.quotas
+                     && service.snapshot.magpie?.summaryUpdatedAt == partial?.summaryUpdatedAt
+                     && service.snapshot.magpie?.quotasUpdatedAt == partial?.quotasUpdatedAt
+                     && service.snapshot.magpie?.requestsHealth == .offline
+                     && service.snapshot.statuses.first { $0.id == "magpie" }?.health == .offline,
+                     "complete gateway failure preserves each payload while replacing all endpoint health states")
+        GatewayProtocol.offline = false
+        GatewayProtocol.reject = ""
+        GatewayProtocol.empty = true
+        service.pause()
+        service.synchronize()
+        pump { service.snapshot.magpie?.health == .ready }
+        suite.expect(service.snapshot.magpie?.requests.isEmpty == true
+                     && service.snapshot.magpie?.quotas.isEmpty == true
+                     && service.snapshot.magpie?.requestCount == 0,
+                     "resume retries immediately and valid empty endpoint successes clear retained rows")
+        let date = first.summaryUpdatedAt!
+        suite.expect(MagpieUsageReading.displayHealth(.ready, updatedAt: date, now: date.addingTimeInterval(601)) == .stale
+                     && MagpieUsageReading.displayHealth(.ready, updatedAt: date, now: date.addingTimeInterval(30)) == .ready
+                     && MagpieUsageReading.displayHealth(.unauthorized, updatedAt: date, now: date.addingTimeInterval(601)) == .unauthorized,
+                     "old readings become stale without hiding the actual access failure")
+        defaults.set("invalid", forKey: DefaultsKey.notchAgentsMagpiePort)
+        service.synchronize()
+        suite.expect(service.snapshot.magpie == nil,
+                     "changing gateway configuration clears readings from the previous source")
+    }
+
 }

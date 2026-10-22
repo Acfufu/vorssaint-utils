@@ -21,7 +21,9 @@ struct NotchAgentGatewayCard: View {
                         .buttonStyle(.plain).accessibilityLabel(text[.title])
                 }
                 if let reading { MagpieUsageDetails(reading: reading, compact: true) }
-                Text(text.status(health)).font(.caption).foregroundStyle(.secondary)
+                if reading == nil || health == .partial || health == .checking {
+                    Text(text.status(health)).font(.caption).foregroundStyle(.secondary)
+                }
                 Text(text[.separate]).font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }

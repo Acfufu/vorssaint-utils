@@ -50,7 +50,10 @@ final class MagpieReadOnlyClient: NSObject, URLSessionTaskDelegate {
         var cards = (try? q.get())?.data ?? []
         for index in cards.indices { cards[index].index = index }
         return MagpieUsageReading(totals: totals, requests: page?.Rows ?? [], requestCount: page?.Total,
-            quotas: cards, checkedAt: now, summaryHealth: health(s), requestsHealth: health(r), quotasHealth: health(q))
+            quotas: cards, checkedAt: now, summaryHealth: health(s), requestsHealth: health(r), quotasHealth: health(q),
+            summaryUpdatedAt: totals == nil ? nil : now,
+            requestsUpdatedAt: page == nil ? nil : now,
+            quotasUpdatedAt: (try? q.get()) == nil ? nil : now)
     }
 
     private func health<T>(_ result: Result<T, Failure>) -> AgentConnectionHealth {

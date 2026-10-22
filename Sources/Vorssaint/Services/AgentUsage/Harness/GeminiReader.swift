@@ -138,7 +138,6 @@ struct GeminiReader: AgentHarnessReader {
                 let projects = try FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)
                 var paths = Set<String>()
                 var failed = false
-                var latest: Date?
                 for project in projects.prefix(4096) {
                     guard shouldContinue() else { return ([], status) }
                     let chats = project.appendingPathComponent("chats", isDirectory: true)
@@ -153,7 +152,6 @@ struct GeminiReader: AgentHarnessReader {
                                   let modified = attr[.modificationDate] as? Date,
                                   let size = attr[.size] as? Int, size <= 32 << 20 else { failed = true; continue }
                             let inode = (attr[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-                            latest = max(latest ?? .distantPast, modified)
                             if let old = cache[file.path], old.modified == modified, old.size == size, old.inode == inode { continue }
                             let handle = try FileHandle(forReadingFrom: file)
                             defer { try? handle.close() }
@@ -166,23 +164,23 @@ struct GeminiReader: AgentHarnessReader {
                     }
                 }
                 cache = cache.filter { paths.contains($0.key) }
-                // Prefer the newest revision when legacy and migrated sessions
-                // coexist. Stable native IDs also collapse copied history.
-                var unique: [String: AgentUsageRecord] = [:]
-                for value in cache.values.sorted(by: { $0.modified < $1.modified }) {
-                    for (key, record) in value.records { unique[key] = record }
-                }
-                let records = unique.values.filter { $0.date >= now.addingTimeInterval(-91 * 86_400) }
-                status.health = failed ? .unreadable : records.isEmpty ? .noData : .ready
-                status.records = records.count
-                status.updatedAt = latest
-                return (records.sorted { $0.date == $1.date ? $0.sourceID < $1.sourceID : $0.date < $1.date }, status)
-            } catch {
-                status.health = .unreadable
-                var retained: [String: AgentUsageRecord] = [:]
-                for value in cache.values { for (key, record) in value.records { retained[key] = record } }
-                return (retained.values.sorted { $0.date < $1.date }, status)
+                status.health = failed ? .unreadable : .ready
+            } catch { status.health = .unreadable }
+            // Use only successfully decoded revisions, including on directory
+            // failure. A malformed rewrite must not make retained data newer.
+            var unique: [String: AgentUsageRecord] = [:]
+            let revisions = cache.sorted {
+                $0.value.modified == $1.value.modified ? $0.key < $1.key : $0.value.modified < $1.value.modified
             }
+            for (_, value) in revisions {
+                for (key, record) in value.records { unique[key] = record }
+            }
+            let records = unique.values.filter { $0.date >= now.addingTimeInterval(-91 * 86_400) }
+                .sorted { $0.date == $1.date ? $0.sourceID < $1.sourceID : $0.date < $1.date }
+            if status.health == .ready && records.isEmpty { status.health = .noData }
+            status.records = records.count
+            status.updatedAt = cache.values.map(\.modified).max()
+            return (records, status)
         }
     }
 }

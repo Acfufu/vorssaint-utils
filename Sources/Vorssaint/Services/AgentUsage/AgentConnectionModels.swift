@@ -4,7 +4,7 @@
 import Foundation
 
 enum AgentConnectionHealth: String, Equatable {
-    case disabled, notFound, noData, ready, checking, unreadable, invalid, offline, unauthorized, stale
+    case disabled, notFound, noData, ready, checking, unreadable, invalid, offline, unauthorized, stale, partial
 }
 
 struct AgentConnectionStatus: Equatable, Identifiable {
@@ -93,6 +93,38 @@ struct MagpieUsageReading: Equatable {
     let summaryHealth: AgentConnectionHealth
     let requestsHealth: AgentConnectionHealth
     let quotasHealth: AgentConnectionHealth
+    var summaryUpdatedAt: Date?
+    var requestsUpdatedAt: Date?
+    var quotasUpdatedAt: Date?
+
+    var allEndpointsReady: Bool {
+        [summaryHealth, requestsHealth, quotasHealth].allSatisfy { $0 == .ready }
+    }
+
+    var health: AgentConnectionHealth {
+        if allEndpointsReady { return .ready }
+        let states = [summaryHealth, requestsHealth, quotasHealth]
+        return states.contains(.ready) ? .partial : summaryHealth
+    }
+
+    /// Failed attempts update health, never erase another endpoint's last good
+    /// payload or move its successful timestamp forward. An empty success does.
+    func retainingSuccessfulData(from previous: Self?) -> Self {
+        Self(totals: summaryHealth == .ready ? totals : previous?.totals,
+             requests: requestsHealth == .ready ? requests : previous?.requests ?? [],
+             requestCount: requestsHealth == .ready ? requestCount : previous?.requestCount,
+             quotas: quotasHealth == .ready ? quotas : previous?.quotas ?? [],
+             checkedAt: checkedAt, summaryHealth: summaryHealth,
+             requestsHealth: requestsHealth, quotasHealth: quotasHealth,
+             summaryUpdatedAt: summaryHealth == .ready ? summaryUpdatedAt : previous?.summaryUpdatedAt,
+             requestsUpdatedAt: requestsHealth == .ready ? requestsUpdatedAt : previous?.requestsUpdatedAt,
+             quotasUpdatedAt: quotasHealth == .ready ? quotasUpdatedAt : previous?.quotasUpdatedAt)
+    }
+
+    static func displayHealth(_ health: AgentConnectionHealth, updatedAt: Date?, now: Date) -> AgentConnectionHealth {
+        guard health == .ready, let updatedAt else { return health }
+        return now.timeIntervalSince(updatedAt) > 600 ? .stale : .ready
+    }
 }
 
 struct AgentConnectionsSnapshot: Equatable {
