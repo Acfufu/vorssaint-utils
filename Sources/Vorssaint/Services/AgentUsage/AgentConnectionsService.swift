@@ -10,6 +10,9 @@ import Foundation
 final class AgentConnectionsService: ObservableObject {
     static let shared = AgentConnectionsService()
     @Published private(set) var snapshot = AgentConnectionsSnapshot()
+    var onNativeRefresh: (() -> Void)?
+    private var filesystemHealth: [AgentProvider: AgentConnectionHealth] = [:]
+    private var nativeReadings: [AgentProvider: AgentConnectionStatus] = [:]
     var onGeminiChange: (([AgentUsageRecord]) -> Void)?
     private let queue = DispatchQueue(label: "com.vorssaint.agent-connections", qos: .utility)
     private let client = MagpieReadOnlyClient()
@@ -43,6 +46,7 @@ final class AgentConnectionsService: ObservableObject {
     func synchronize() {
         guard NotchAgentSupport.isEnabled(in: defaults) else { stop(); return }
         let config = NotchAgentSupport.providers(in: defaults).map(\.rawValue).joined(separator: ",")
+            + "|" + AgentLogRoot.configuration(in: defaults)
             + "|" + (defaults.string(forKey: DefaultsKey.notchAgentsGeminiRoot) ?? "")
             + "|\(defaults.bool(forKey: DefaultsKey.notchAgentsMagpie))|"
             + (defaults.string(forKey: DefaultsKey.notchAgentsMagpiePort) ?? "3425")
@@ -68,6 +72,8 @@ final class AgentConnectionsService: ObservableObject {
         gatewayFailures = 0
         gatewayAttempt = .distantPast
         configuration = ""
+        filesystemHealth.removeAll()
+        nativeReadings.removeAll()
         snapshot = AgentConnectionsSnapshot()
         onGeminiChange?([])
         queue.async { [self] in scanner = GeminiReader.Scanner() }
@@ -87,6 +93,7 @@ final class AgentConnectionsService: ObservableObject {
 
     func refresh(force: Bool = false) {
         guard active else { return }
+        if force { onNativeRefresh?() }
         let version = revision
         if !reading {
             reading = true
@@ -99,13 +106,10 @@ final class AgentConnectionsService: ObservableObject {
             queue.async { [self] in
                 guard !cancellation.isCancelled else { return }
                 let now = Date()
-                let roots = AgentLogRoot.all(home: home)
+                let roots = AgentLogRoot.all(home: home, defaults: defaults)
                 var statuses: [AgentConnectionStatus] = AgentProvider.allCases.filter { $0 != .gemini }.map { provider in
                     guard providers.contains(provider) else { return AgentConnectionStatus(id: provider.rawValue, health: .disabled) }
-                    let candidates = roots.filter { $0.provider == provider }
-                    let found = candidates.first(where: \.exists)
-                    return AgentConnectionStatus(id: provider.rawValue, health: found == nil ? .notFound : .ready,
-                        location: (found ?? candidates.first)?.url.path ?? "", checkedAt: now)
+                    return AgentLogRoot.diagnostic(provider: provider, roots: roots, now: now)
                 }
                 let gemini = providers.contains(.gemini) ? scanner.read(root: root, now: now, shouldContinue: { !cancellation.isCancelled })
                     : (records: [AgentUsageRecord](), status: AgentConnectionStatus(id: "gemini", health: .disabled))
@@ -113,7 +117,15 @@ final class AgentConnectionsService: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.active, self.revision == version else { return }
                     self.reading = false
-                    self.snapshot.statuses = statuses + self.snapshot.statuses.filter { $0.id == "magpie" }
+                    self.snapshot.statuses = statuses.map { value in
+                        guard let provider = AgentProvider(rawValue: value.id), provider != .gemini else { return value }
+                        self.filesystemHealth[provider] = value.health
+                        guard value.health == .checking,
+                              let report = self.nativeReadings[provider] else { return value }
+                        var result = report
+                        result.location = value.location
+                        return result
+                    } + self.snapshot.statuses.filter { $0.id == "magpie" }
                     if self.snapshot.gemini != gemini.records {
                         self.snapshot.gemini = gemini.records
                         self.onGeminiChange?(gemini.records)
@@ -122,6 +134,24 @@ final class AgentConnectionsService: ObservableObject {
             }
         }
         refreshGateway(force: force)
+    }
+
+    /// Results emitted by the same reader that supplies accounting. A changed
+    /// root configuration or stopped generation cannot publish old diagnostics.
+    func noteLocalRead(_ value: AgentConnectionStatus, sourceConfiguration: String) {
+        guard active, sourceConfiguration == AgentLogRoot.configuration(in: defaults),
+              let provider = AgentProvider(rawValue: value.id),
+              NotchAgentSupport.providers(in: defaults).contains(provider), provider != .gemini else { return }
+        var report = value
+        if report.updatedAt == nil || report.health == .unreadable || report.health == .unauthorized {
+            report.updatedAt = nativeReadings[provider]?.updatedAt
+        }
+        nativeReadings[provider] = report
+        if let index = snapshot.statuses.firstIndex(where: { $0.id == value.id }),
+           filesystemHealth[provider] == .checking {
+            report.location = snapshot.statuses[index].location
+            snapshot.statuses[index] = report
+        }
     }
 
     private func refreshGateway(force: Bool) {

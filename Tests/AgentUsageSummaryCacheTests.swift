@@ -97,7 +97,10 @@ enum AgentUsageSummaryCacheTests {
         let store = AgentUsageStore()
         let providers = Set(AgentProvider.allCases)
         func check(_ message: String) {
-            let actual = store.snapshot(plans: [:], providers: providers, now: now, calendar: calendar)
+            var actual = store.snapshot(plans: [:], providers: providers, now: now, calendar: calendar)
+            // Session/source relationship projection has separate behavioral
+            // coverage. This comparison pins the cached usage totals.
+            actual.sessions = []
             let expected = AgentUsageSummary.snapshot(records: store.records, limits: store.limits, live: store.live,
                                                        plans: [:], providers: providers, now: now, calendar: calendar)
             suite.expect(actual == expected, message)

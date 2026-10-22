@@ -61,6 +61,7 @@ enum AgentOpenCodeReader {
     static func readAppended(_ cursor: AgentLogCursor, since horizon: Date = .distantPast,
                              shouldContinue: () -> Bool = { true }, line: (Data) -> Void) {
         guard shouldContinue() else { return }
+        cursor.readHealth = .unreadable
         var info = stat()
         guard stat(cursor.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return }
         let identity = UInt64(info.st_ino)
@@ -86,6 +87,9 @@ enum AgentOpenCodeReader {
         let version2 = exists(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'")
         let messageTable = version2 ? "session_message" : "message"
         let sessionTable = version2 ? "session_v2" : "session"
+        guard exists(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '\(messageTable)'") else { return }
+        cursor.readHealth = .ready
+        cursor.readAt = Date()
         // Reverting a session deletes its newest messages, and SQLite gives
         // their rowids to the next ones saved.
         if !resumes(db, cursor, table: messageTable) { restart(cursor, announce: true, line: line) }

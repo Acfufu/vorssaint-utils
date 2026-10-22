@@ -67,55 +67,66 @@ struct GeminiReader: AgentHarnessReader {
         }
     }
 
-    static func records(_ data: Data, jsonLines: Bool, since: Date) throws -> [(String, AgentUsageRecord)] {
-        let decoder = JSONDecoder()
-        var session = "", project = ""
+    private struct Stream {
+        var session = ""
+        var project = ""
         var messages: [String: Message] = [:]
-        if !jsonLines {
-            let value = try decoder.decode(Session.self, from: data)
-            session = value.sessionId
-            project = value.directories?.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
-            for message in value.messages ?? [] { if let id = message.id { messages[id] = message } }
-        } else {
-            // A trailing partial write has not committed yet. Replayed message
-            // IDs and token patches replace their prior revision, never add it.
-            let lines = data.split(separator: 0x0A, omittingEmptySubsequences: true)
-            for (index, bytes) in lines.enumerated() {
-                guard bytes.count < 8 << 20 else { throw CocoaError(.fileReadTooLarge) }
-                guard let line = try? decoder.decode(Line.self, from: Data(bytes)) else {
-                    if index == lines.count - 1 && data.last != 0x0A { break }
+
+        mutating func consume(_ data: Data) throws {
+            guard data.count < 8 << 20 else { throw CocoaError(.fileReadTooLarge) }
+            let line = try JSONDecoder().decode(Line.self, from: data)
+            if let id = line.sessionId { session = id }
+            if let directory = line.directories?.first { project = URL(fileURLWithPath: directory).lastPathComponent }
+            let revisions = line.patch.map { $0.updates ?? [$0] } ?? [line.message]
+            for message in revisions {
+                guard let id = message.id else { continue }
+                if var previous = messages[id], line.patch != nil {
+                    previous.tokens = message.tokens ?? previous.tokens
+                    previous.model = message.model ?? previous.model
+                    previous.timestamp = message.timestamp ?? previous.timestamp
+                    previous.type = message.type ?? previous.type
+                    messages[id] = previous
+                } else { messages[id] = message }
+            }
+        }
+
+        func records(since: Date) throws -> [(String, AgentUsageRecord)] {
+            guard !session.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            return try messages.compactMap { id, message in
+                if message.type == "gemini", let raw = message.tokens, raw.normalized == nil {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                if let id = line.sessionId { session = id }
-                if let directory = line.directories?.first { project = URL(fileURLWithPath: directory).lastPathComponent }
-                let revisions = line.patch.map { $0.updates ?? [$0] } ?? [line.message]
-                for message in revisions {
-                    guard let id = message.id else { continue }
-                    if var previous = messages[id], line.patch != nil {
-                        previous.tokens = message.tokens ?? previous.tokens
-                        previous.model = message.model ?? previous.model
-                        previous.timestamp = message.timestamp ?? previous.timestamp
-                        previous.type = message.type ?? previous.type
-                        messages[id] = previous
-                    } else { messages[id] = message }
+                guard message.type == "gemini", let tokens = message.tokens?.normalized, tokens.total > 0,
+                      let stamp = message.timestamp, let date = AgentLogParser.timestamp(stamp), date >= since else { return nil }
+                let model = message.model ?? ""
+                let priced = AgentPricing.cost(AgentBillable(tokens: tokens), model: model)
+                let key = "gemini:\(session):\(id)"
+                var record = AgentUsageRecord(provider: .gemini, date: date, model: model,
+                    project: project, session: session, tokens: tokens, cost: priced.cost, savings: priced.savings)
+                record.sourceID = key
+                return (key, record)
+            }
+        }
+    }
+
+    static func records(_ data: Data, jsonLines: Bool, since: Date) throws -> [(String, AgentUsageRecord)] {
+        var stream = Stream()
+        if !jsonLines {
+            let value = try JSONDecoder().decode(Session.self, from: data)
+            stream.session = value.sessionId
+            stream.project = value.directories?.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+            for message in value.messages ?? [] { if let id = message.id { stream.messages[id] = message } }
+        } else {
+            let lines = data.split(separator: 0x0A, omittingEmptySubsequences: true)
+            for (index, bytes) in lines.enumerated() {
+                do { try stream.consume(Data(bytes)) }
+                catch {
+                    if index == lines.count - 1 && data.last != 0x0A { break }
+                    throw error
                 }
             }
         }
-        guard !session.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-        return try messages.compactMap { id, message in
-            if message.type == "gemini", let raw = message.tokens, raw.normalized == nil {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            guard message.type == "gemini", let tokens = message.tokens?.normalized, tokens.total > 0,
-                  let stamp = message.timestamp, let date = AgentLogParser.timestamp(stamp), date >= since else { return nil }
-            let model = message.model ?? ""
-            let priced = AgentPricing.cost(AgentBillable(tokens: tokens), model: model)
-            let key = "gemini:\(session):\(id)"
-            var record = AgentUsageRecord(provider: .gemini, date: date, model: model,
-                project: project, session: session, tokens: tokens, cost: priced.cost, savings: priced.savings)
-            record.sourceID = key
-            return (key, record)
-        }
+        return try stream.records(since: since)
     }
 
     /// Confined to the connection service's queue. Unchanged files are not
@@ -126,10 +137,15 @@ struct GeminiReader: AgentHarnessReader {
             let size: Int
             let inode: UInt64
             let records: [(String, AgentUsageRecord)]
+            var stream: Stream? = nil
+            var offset: UInt64 = 0
+            var fingerprint: UInt64? = nil
         }
+        private(set) var decodedBytes = 0
         private var cache: [String: Cached] = [:]
         func read(root: URL, now: Date = Date(), shouldContinue: () -> Bool = { true })
             -> (records: [AgentUsageRecord], status: AgentConnectionStatus) {
+            decodedBytes = 0
             var status = AgentConnectionStatus(id: "gemini", health: .notFound, location: root.path, checkedAt: now)
             guard shouldContinue() else { return ([], status) }
             let tmp = root.appendingPathComponent("tmp", isDirectory: true)
@@ -155,11 +171,36 @@ struct GeminiReader: AgentHarnessReader {
                             if let old = cache[file.path], old.modified == modified, old.size == size, old.inode == inode { continue }
                             let handle = try FileHandle(forReadingFrom: file)
                             defer { try? handle.close() }
+                            let old = cache[file.path]
+                            let isStream = file.pathExtension == "jsonl"
+                            let resumes = isStream && old?.stream != nil && old?.inode == inode
+                                && size > (old?.size ?? 0) && old!.offset > 0
+                                && old!.fingerprint != nil
+                                && AgentLogReader.fingerprint(file.path, upTo: old!.offset) == old!.fingerprint
+                            let offset = resumes ? old!.offset : 0
+                            try handle.seek(toOffset: offset)
                             let data = try handle.read(upToCount: (32 << 20) + 1) ?? Data()
-                            guard data.count <= 32 << 20 else { failed = true; continue }
-                            let records = try GeminiReader.records(data, jsonLines: file.pathExtension == "jsonl",
-                                                                  since: now.addingTimeInterval(-91 * 86_400))
-                            cache[file.path] = Cached(modified: modified, size: size, inode: inode, records: records)
+                            guard data.count <= 32 << 20, shouldContinue() else { failed = true; continue }
+                            decodedBytes += data.count
+                            if isStream {
+                                var stream = resumes ? old!.stream! : Stream()
+                                // Uncommitted bytes are reread on the next scan.
+                                // A failed batch never mutates the cached state.
+                                let complete = data.lastIndex(of: 0x0A).map { data.startIndex...$0 }
+                                let committed = complete.map { Data(data[$0]) } ?? Data()
+                                for line in committed.split(separator: 0x0A, omittingEmptySubsequences: true) {
+                                    guard shouldContinue() else { return ([], status) }
+                                    try stream.consume(Data(line))
+                                }
+                                guard data.count - committed.count < 8 << 20 else { throw CocoaError(.fileReadTooLarge) }
+                                let end = offset + UInt64(committed.count)
+                                let records = stream.session.isEmpty ? [] : try stream.records(since: now.addingTimeInterval(-91 * 86_400))
+                                cache[file.path] = Cached(modified: modified, size: size, inode: inode, records: records,
+                                    stream: stream, offset: end, fingerprint: AgentLogReader.fingerprint(file.path, upTo: end))
+                            } else {
+                                let records = try GeminiReader.records(data, jsonLines: false, since: now.addingTimeInterval(-91 * 86_400))
+                                cache[file.path] = Cached(modified: modified, size: size, inode: inode, records: records)
+                            }
                         } catch { failed = true }
                     }
                 }
@@ -179,6 +220,10 @@ struct GeminiReader: AgentHarnessReader {
                 .sorted { $0.date == $1.date ? $0.sourceID < $1.sourceID : $0.date < $1.date }
             if status.health == .ready && records.isEmpty { status.health = .noData }
             status.records = records.count
+            if status.health != .unreadable {
+                status.observedCapabilities.insert(.logs)
+                if !records.isEmpty { status.observedCapabilities.insert(.usage) }
+            }
             status.updatedAt = cache.values.map(\.modified).max()
             return (records, status)
         }

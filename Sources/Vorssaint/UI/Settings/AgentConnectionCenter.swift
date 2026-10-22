@@ -35,10 +35,6 @@ struct AgentConnectionCenter: View {
                     .disabled(!NotchAgentSupport.isEnabled(in: defaults))
             }
             ForEach(AgentProvider.allCases) { provider in providerRow(provider) }
-            HStack {
-                Button(text[.chooseFolder], action: chooseGeminiFolder)
-                if !geminiRoot.isEmpty { Button(text[.defaultFolder]) { geminiRoot = "" } }
-            }
             Divider()
             HStack {
                 Label("magpie", systemImage: "network")
@@ -59,7 +55,7 @@ struct AgentConnectionCenter: View {
                     MagpieUsageDetails(reading: reading, compact: compact)
                 }
             }
-            Text(text[.separate]).font(.caption).foregroundStyle(.secondary)
+            Text(text[.localPrimary]).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { connections.synchronize() }
@@ -77,7 +73,8 @@ struct AgentConnectionCenter: View {
     private func providerRow(_ provider: AgentProvider) -> some View {
         let enabled = defaults.object(forKey: NotchAgentSupport.key(for: provider)) as? Bool ?? true
         let status = connections.snapshot.statuses.first { $0.id == provider.rawValue }
-        return HStack(alignment: .top, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .top, spacing: 10) {
             NotchAgentMark(provider: provider, size: 15).frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
@@ -101,6 +98,43 @@ struct AgentConnectionCenter: View {
                 synchronize()
             })).labelsHidden().toggleStyle(.switch)
         }
+        HStack {
+            Button(provider == .gemini ? text[.chooseFolder] : text[.chooseLogFolder]) { chooseFolder(provider) }
+            if hasCustomFolder(provider) {
+                Button(text[.defaultLogFolder]) { setFolder(nil, provider: provider) }
+            }
+        }.font(.caption)
+        DisclosureGroup(text[.capabilities]) {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(AgentCapability.allCases) { capability in
+                    let supported = AgentAdapterDescriptor.descriptor(for: provider).capabilities.contains(capability)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(text.capability(capability))
+                        Spacer(minLength: 8)
+                        Text(supported ? text[.supported] + " · " + (status?.observedCapabilities.contains(capability) == true
+                            ? text[.ready] : text[.notReported]) : text[.unsupported])
+                            .foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                    }.font(.caption)
+                }
+            }.padding(.top, 6)
+        }.font(.caption)
+        Divider()
+        }
+    }
+
+    private func hasCustomFolder(_ provider: AgentProvider) -> Bool {
+        if provider == .gemini { return !geminiRoot.isEmpty }
+        return (defaults.dictionary(forKey: DefaultsKey.notchAgentsLogRoots) as? [String: String])?[provider.rawValue] != nil
+    }
+
+    private func setFolder(_ path: String?, provider: AgentProvider) {
+        if provider == .gemini { geminiRoot = path ?? "" }
+        else {
+            var roots = defaults.dictionary(forKey: DefaultsKey.notchAgentsLogRoots) as? [String: String] ?? [:]
+            roots[provider.rawValue] = path
+            defaults.set(roots, forKey: DefaultsKey.notchAgentsLogRoots)
+            synchronize()
+        }
     }
 
     private func statusView(_ value: AgentConnectionStatus?) -> some View {
@@ -114,15 +148,17 @@ struct AgentConnectionCenter: View {
         }
     }
 
-    private func chooseGeminiFolder() {
+    private func chooseFolder(_ provider: AgentProvider) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
-        panel.prompt = text[.chooseFolder]
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
-        if panel.runModal() == .OK, let url = panel.url { geminiRoot = url.path }
+        panel.prompt = provider == .gemini ? text[.chooseFolder] : text[.chooseLogFolder]
+        if let location = connections.snapshot.statuses.first(where: { $0.id == provider.rawValue })?.location {
+            panel.directoryURL = URL(fileURLWithPath: location, isDirectory: true)
+        }
+        if panel.runModal() == .OK, let url = panel.url { setFolder(url.path, provider: provider) }
     }
 }
 
@@ -147,7 +183,7 @@ struct MagpieUsageDetails: View {
                         Text(AgentFormat.tokens(totals.tokens)).font(.title3.monospacedDigit())
                     }
                     VStack(alignment: .leading) {
-                        Text(agents.apiValue).font(.caption).foregroundStyle(.secondary)
+                        Text(text[.reportedCost]).font(.caption).foregroundStyle(.secondary)
                         Text((totals.unpriced > 0 ? "≥ " : "") + AgentFormat.cost(totals.cost))
                             .font(.title3.monospacedDigit())
                     }
@@ -168,7 +204,7 @@ struct MagpieUsageDetails: View {
                             Spacer()
                             Text(AgentFormat.tokens(row.tokens) + " Token").monospacedDigit()
                         }
-                        Text([row.provider, row.model].filter { !$0.isEmpty }.joined(separator: " / "))
+                        Text([row.knownProvider ?? text[.notReported], row.model].filter { !$0.isEmpty }.joined(separator: " / "))
                             .foregroundStyle(.secondary).lineLimit(2)
                         Text(row.source == "log" ? text[.local] : (row.source.flatMap { $0.isEmpty ? nil : $0 } ?? "magpie"))
                             .foregroundStyle(.secondary)
@@ -194,6 +230,10 @@ struct MagpieUsageDetails: View {
                                 Spacer()
                                 Text(window.unlimited == true ? "∞" : AgentFormat.percent(window.remaining / 100))
                             }.font(.caption)
+                            if let date = window.resetsAt {
+                                Text(text[.resetsAt] + " · " + date.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
                         }
                         if let date = quota.readAt ?? quota.asOf {
                             HStack {

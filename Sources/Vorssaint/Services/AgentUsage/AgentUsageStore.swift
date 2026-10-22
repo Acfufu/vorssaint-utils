@@ -49,8 +49,10 @@ final class AgentUsageStore {
 
     func snapshot(plans: [AgentProvider: AgentPlan], providers: Set<AgentProvider>, now: Date,
                   calendar: Calendar = .current) -> AgentUsageSnapshot {
-        summary.snapshot(records: records, limits: limits, live: live, plans: plans,
-                         providers: providers, now: now, calendar: calendar)
+        var result = summary.snapshot(records: records, limits: limits, live: live, plans: plans,
+                                      providers: providers, now: now, calendar: calendar)
+        result.sessions = AgentSessionSummary.build(records: records, sources: sources, live: live, providers: providers, now: now)
+        return result
     }
 
     /// Applies one file's entries and returns the turns they finished.
@@ -472,11 +474,17 @@ struct AgentLogRoot: Equatable {
 
     /// Canonical, because file events report real paths: a folder kept as a
     /// link elsewhere, as dotfile setups do, would otherwise never match.
-    static func all(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [AgentLogRoot] {
-        [(AgentProvider.claude, ".claude/projects"), (.claude, ".config/claude/projects"),
+    static func all(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults? = nil) -> [AgentLogRoot] {
+        let overrides = defaults?.dictionary(forKey: DefaultsKey.notchAgentsLogRoots) as? [String: String] ?? [:]
+        var replaced = Set<AgentProvider>()
+        return [(AgentProvider.claude, ".claude/projects"), (.claude, ".config/claude/projects"),
          (.codex, ".codex/sessions"), (.codex, ".codex/archived_sessions"),
-         (.opencode, ".local/share/opencode"), (.copilot, ".copilot/session-state")].map { provider, path in
-            AgentLogRoot(provider: provider, url: canonical(home.appending(path: path, directoryHint: .isDirectory)))
+         (.opencode, ".local/share/opencode"), (.copilot, ".copilot/session-state")].compactMap { provider, path in
+            if let custom = overrides[provider.rawValue], !custom.isEmpty {
+                guard replaced.insert(provider).inserted else { return nil }
+                return AgentLogRoot(provider: provider, url: canonical(URL(fileURLWithPath: custom, isDirectory: true)))
+            }
+            return AgentLogRoot(provider: provider, url: canonical(home.appending(path: path, directoryHint: .isDirectory)))
         }
     }
 
@@ -572,6 +580,8 @@ final class AgentLogCursor {
     private(set) var restarted = false
     /// The log of the thread a Codex subagent works for, and how many logs
     /// there were when it was looked for. Not saved: a relaunch looks again.
+    var readHealth: AgentConnectionHealth = .checking
+    var readAt: Date?
     private var codexParentLog: String?
     private var codexParentSearch = -1
 
@@ -780,6 +790,7 @@ enum AgentLogReader {
             AgentOpenCodeReader.readAppended(cursor, since: horizon, shouldContinue: shouldContinue, line: line)
             return
         }
+        cursor.readHealth = .unreadable
         var info = stat()
         guard stat(cursor.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return }
         let size = UInt64(max(0, info.st_size))
@@ -791,9 +802,12 @@ enum AgentLogReader {
             cursor.startOver(identity: identity)
         }
         defer { cursor.fingerprintRead() }
-        guard size > cursor.offset, let handle = FileHandle(forReadingAtPath: cursor.path) else { return }
+        guard let handle = FileHandle(forReadingAtPath: cursor.path) else { return }
         defer { try? handle.close() }
-        do { try handle.seek(toOffset: cursor.offset) } catch { return }
+        cursor.readHealth = .ready
+        cursor.readAt = Date()
+        guard size > cursor.offset else { return }
+        do { try handle.seek(toOffset: cursor.offset) } catch { cursor.readHealth = .unreadable; return }
         while cursor.offset < size, shouldContinue() {
             let wanted = Int(min(UInt64(chunkSize), size - cursor.offset))
             // A first read can cover gigabytes; each chunk and what was parsed
@@ -804,7 +818,7 @@ enum AgentLogReader {
                 split(chunk, cursor: cursor, including: including, line: line)
                 return true
             }
-            guard read else { break }
+            guard read else { cursor.readHealth = .unreadable; break }
         }
     }
 

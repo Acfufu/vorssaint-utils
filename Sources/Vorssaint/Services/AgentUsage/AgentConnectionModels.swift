@@ -14,6 +14,7 @@ struct AgentConnectionStatus: Equatable, Identifiable {
     var checkedAt: Date?
     var updatedAt: Date?
     var records = 0
+    var observedCapabilities: Set<AgentCapability> = []
 }
 
 /// Gateway data has its own scope. It can include local history already counted
@@ -48,6 +49,11 @@ struct MagpieUsageReading: Equatable {
         let source: String?
         var id: String { "\(date.timeIntervalSince1970):\(agent):\(session ?? ""):\(model):\(input):\(output)" }
         var tokens: Int { input + output + cacheRead + cacheWrite }
+        /// Preserve the native-log sentinel on the wire without presenting it as a supplier.
+        var knownProvider: String? {
+            let value = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty || (source == "log" && value == "session-unknown") ? nil : value
+        }
         enum CodingKeys: String, CodingKey {
             case agent, provider, model, session, cost, priced, source
             case date = "t", input = "in", output = "out"

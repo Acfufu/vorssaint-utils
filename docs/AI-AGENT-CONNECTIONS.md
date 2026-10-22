@@ -95,3 +95,37 @@ Behavioral coverage is part of `./build.sh --test-suite=agents`: both Gemini for
 **Required assertions.** `AgentConnectionTests.gatewayRecovery` exercises these transitions through the service and HTTP stub, including immediate retry on resume, source change clearing and stale/error precedence. Scanner tests exercise valid JSONL growth, trailing partial writes, committed corruption, recovery, successful timestamps and 91-day expiration on directory failure.
 
 **Wrong vs correct.** Do not preserve the entire previous reading object when all endpoints fail, or replace it wholesale when only one succeeds. Merge payloads independently, publish every endpoint’s newest health, and retain each original successful timestamp.
+
+## Phase A capabilities, directories and sessions
+
+**Scope / trigger.** Capability support, current source evidence and local directory configuration are separate. Adding a new tool requires an `AgentAdapterDescriptor`, reader, explicit capability claims and corresponding tests; a folder existing does not establish successful accounting.
+
+**Signatures.** `AgentAdapterDescriptor.all` registers each `AgentProvider` with supported `AgentCapability` values. `AgentLogRoot.all(home:defaults:)` resolves the same directories for discovery, watching and diagnostics. `AgentLogRoot.diagnostic(provider:roots:now:)` checks directory access and preserves errors. `AgentConnectionsService.noteLocalRead(_:sourceConfiguration:)` consumes production-reader telemetry, rejecting a different configuration. `AgentSessionSummary.build(records:sources:live:providers:now:limit:)` projects at most 100 local sessions without gateway rows.
+
+**Contract.** `notchAgentsLogRoots` maps native tool IDs to a single chosen **log root**, replacing that tool's default roots; Gemini continues to use its separate home containing `tmp`. OpenCode expects the data folder containing `opencode.db`; Copilot expects the session-state folder containing each session's `events.jsonl`. These directories stay on this Mac and are excluded from backup. Restoring defaults removes the override, and a configuration change restarts the reader and discards obsolete source contributions. Multiple simultaneous roots/profiles remain phase B.
+
+`AgentConnectionStatus.observedCapabilities` records current observed evidence separately from supported capabilities. Actual log reads supply `readHealth` and `readAt`; those transient cursor fields are deliberately excluded from the binary archive. Native usage timestamps are last successful reads, not directory existence times. Supported but unobserved capabilities say “Not reported”; unsupported features say “Not supported”. Opening the original app remains explicitly unsupported.
+
+Gemini JSONL retains typed session/message metadata and a committed-line cursor. Appends verify the existing shared bounded first/last-prefix fingerprint before decoding appended complete lines. Replacement, truncation, same-size rewrites and changed boundary bytes replay the file. This detects native append/rewrite/rotation patterns; the bounded fingerprint is not a cryptographic whole-file integrity guarantee. A failed batch cannot mutate the cached accumulator. A partial final line waits for its newline; the existing 32 MiB file and 8 MiB line bounds remain. No prompts, replies or tool arguments enter the accumulator.
+
+| Input/result | Behavior |
+| --- | --- |
+| Directory exists but no production read yet | Checking, not available |
+| Directory missing / access denied / listing failure | Not found / access denied / unreadable |
+| Successful read with current-window counters | Usage capability observed |
+| Successful empty read | No usage, distinct from read failure |
+| Directory switch followed by old telemetry | Reject obsolete configuration |
+| Source turned off | No discovery/read; old contribution removed |
+| Gemini append, correction or replay | Same native message contribution replaced once |
+| Local history with no task event | Task state not reported; never assume completed |
+| Gateway request shown beside local sessions | Separate scope; never added to local totals |
+
+The island retains overview as its initial page and adds a session-view switch. Native sessions group only their native tool/session identity; running turns join through the store's exact source-file relationship. Live counters are not added again to the session total. Missing native session IDs remain individual unknown records, not heuristic merges. Unknown supplier/account/project/model fields show “Not reported”. Local costs distinguish reported, estimated, mixed and unpriced contributions. Gateway costs are numbers reported by magpie, not proof of subscription charges or provider billing. Request details show provenance, request time and the endpoint's retained-reading status; account identity is not guessed or imported.
+
+**Good/base/bad cases.** A recognized local usage event makes usage available. A readable empty file remains no usage. An inaccessible folder is not silently treated as an absent installation. Gemini's normal append decodes only new bytes, while a bad committed batch retains the previous successful projection. A session and its running turn share counters once, not twice.
+
+**Required assertions.** `AgentConnectionTests.phaseA`, `incrementalGemini` and `sessionProjection` exercise registry coverage, machine-local roots, true read failure, delayed telemetry after source change, append-only decoding, cold replay equivalence, replacement/truncation, failure/repair and cost/state boundaries. Existing archive-layout and summary-cache tests retain coverage of unchanged archive bytes and cached totals. Native layout and live-source checks are recorded separately in the validation document.
+
+**Wrong vs correct.** Do not use `root.exists` as proof of available usage, or combine displayed live counters with their session's usage records. Use reader outcomes for availability and the native source-file relationship for session/turn presentation.
+
+Wholly unpriced session costs use the short localized unpriced label; an unknown amount never renders a numeric zero or a minimum-cost claim. A partial priced subtotal retains its lower-bound marker and provenance. Gateway `priced: false` explicitly means unpriced; an absent cost otherwise means not reported. The native-log provider sentinel `session-unknown` projects to no known supplier for display, while the raw contract value remains intact.

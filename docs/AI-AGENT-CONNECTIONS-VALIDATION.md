@@ -66,3 +66,42 @@ Native outputs are ignored local build artifacts under `build/ai-connections-rec
 - `simulated-offline-native.png` (360 points), `simulated-partial-native.png` (390), `simulated-stale-native.png` (500), `simulated-offline-wide-native.png` (600): production native card rendering with **simulated** failure/age state and retained live counters. Each visibly carries a SIMULATED label. These validate presentation, not a real outage or access denial. The previous-day timestamp is simulated too.
 
 The first capture exposed duplicate compact error/old-reading labels. Those were removed before final Developer rebuild and recapture. Physical notch positioning, multiple displays, VoiceOver, a live new Gemini task, and long-running soak remain outside this validation. No push or release.
+
+## Phase A implementation completion — 2026-10-23
+
+The original planning document was updated first to distinguish initial design, delivered work and outstanding acceptance. A standalone interactive mockup was shown before native UI changes. It uses labeled example data; browser checks covered navigation, unknown fields, diagnosis states and 360/390/500/600-point widths without horizontal overflow.
+
+Implemented in this follow-up:
+
+- Explicit capability registry and separate observed capability evidence, including unsupported Gemini task/allowance events and unsupported app restoration.
+- Machine-local single-root overrides for each original native source, wired into the same discovery, watching and accounting paths. Gemini retains its dedicated home-folder setting.
+- Native reader I/O health and read times, directory-access errors, source-configuration guards and manual recheck. Health changes publish even without new usage records. These diagnostic fields stay out of the existing binary archive.
+- Gemini JSONL committed-line cursor, bounded shared fingerprint validation, appended-only decoding and replay after replacement/truncation/boundary changes. Transactional failure retains last successful data.
+- Default overview retained; native session navigation and details added. Local sessions and independent gateway requests stay separate. Unknown fields, cost provenance, event time, endpoint read time and quota reset dates are explicit.
+- Developer-only live sample inspector uses the production readers on the newest file per enabled source, with isolated preferences. Its sample is not the full accounting history or a physical notch-position test.
+
+Final automated checks:
+
+| Check | Result |
+| --- | --- |
+| `./build.sh --test-suite=agents` | 914 checks passed |
+| `./build/metrics-tests --suite=notch --suite=settings --suite=localization` | 66,328 + 534 + 8,352 checks passed |
+| Combined checks above | 76,128 passed |
+
+Early runs exposed test harness context, canonical temporary-directory paths and archive property-order expectations; these were corrected and rerun. The existing summary-cache comparison continues to assert cached totals independently of the new session projection, which has separate native-identity, source relationship, cost and no-double-count assertions. Interrupted compiles while source was changing are not passing evidence. The notch harness emitted an AppKit text-layout diagnostic; its checks still passed. This is not evidence of a VoiceOver session or a system accessibility setting change.
+
+The final display correction uses a short localized “Unpriced” label for wholly unpriced local sessions or explicitly unpriced gateway rows. An absent gateway cost without an explicit unpriced flag remains “Not reported”. Native-log `session-unknown` provider values remain unchanged in the decoded contract but render as “Not reported” in both request details and the connection center; no provider is inferred from an agent/model name. The supplier projection has a regression assertion. All 15 connection catalogs include the short unpriced label.
+
+Fresh Gemini CLI validation was attempted twice in an empty temporary workspace using existing authentication and read-only approval mode: **75.11 seconds timeout**, then **120.16 seconds timeout** with extensions disabled and no matching MCP server allowed for that invocation. No successful response was observed; the second report found no authentication/quota error evidence. The cause remains undetermined. The process group was stopped at the deadline, and no persistent external configuration was changed. These attempts do **not** complete the fresh-task acceptance criterion. Reports: ignored local `build/phase-a-gemini-live-report.json` and `build/phase-a-gemini-live-2-report.json`.
+
+The additional `--notch-presentation-test` run **failed** (`build/phase-a-notch-host.log`): 1,533 samples, 2 opening native resizes, 1,000 repeated updates, 1 file drop, 42 timer transitions; failures include missing intermediate hidden-reveal frames, hits in unrevealed content and simultaneous shortcut geometry/hit targets. This is separate from the passing 66,328 notch unit checks. The window host and presentation probe sources are unchanged from `8c1dbc02`; a baseline runtime comparison has not been performed, so this is recorded as an unresolved acceptance failure without assigning a cause. No claim of complete phase A or physical notch acceptance is made.
+
+The native Developer inspector is a bounded, newest-file-per-source sample, independent of normal persistent accounting. A time-budget cutoff now reports “Partially available”, rather than an indefinite “Checking”. Native UI interaction checked the capability disclosure, session tab, detail sheet and Escape dismissal through macOS accessibility automation. A current single display has a 2x backing scale and a physical safe area; that metadata and native app screenshots do not constitute camera alignment, multi-display, different-scale, VoiceOver, minimum-OS or long-running soak acceptance.
+
+Final `VORSSAINT_BUILD_JOBS=2 ./build.sh --dev` succeeded with no compiler warnings; `VorssaintDeveloper --selftest` returned **SELFTEST OK**. Final logs are ignored local `build/phase-a-final-{agents,ui-suites,developer,selftest}.log`. The binary is stamped `8c1dbc02-dirty`, reflecting the uncommitted source used to build; the local work commit follows validation.
+
+Final native captures are under ignored `build/phase-a-final-native/`, produced with `--preview-agent-connections --capture-agent-connections … --with-magpie`. `live-inspection.json` reports 91 local sample sessions: Claude/Codex ready, Copilot no usage, OpenCode partial because of the bounded inspection. Gemini has zero current-window records; one historical document still decodes to 6,371 tokens outside the window. All three magpie endpoints were ready: 20 recent rows, ledger total 2,294 and 9 quota cards (changing local readings). The independent gateway summary reported zero and was not replaced with local usage.
+
+`session-detail-native.png` visibly shows short “未定价”; `request-detail-native.png` shows supplier “未报告” and the independently reported cost/provenance. Native session lists cover 360/390/500/600 points in light/dark; inspected captures show no horizontal overlap. Detail sheets, request rows and the native island gateway card use production SwiftUI views with real read-only local data. These are native component/window captures, not proof of system-level notch placement. The interactive Developer inspector remains local only. No push, publication or release.
+
+Final interactive check also reopened the newly built Developer window, expanded the capability matrix, opened the session tab, clicked a real Codex session and confirmed accessibility text contains supplier “未报告” and cost “未定价”. Escape dismissed the detail sheet and returned to the session list. Actual app screenshots are `connections-interaction.png` and `session-detail-interaction.png` in the final native folder. This validates exposed labels and interaction, not an actual VoiceOver user session.

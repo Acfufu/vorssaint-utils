@@ -11,6 +11,8 @@ struct NotchAgentsView: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var connections = AgentConnectionsService.shared
     @State private var showsConnections = false
+    @State private var showsSessions = false
+    private var connectionText: AgentConnectionStrings { AgentConnectionStrings(language: l10n.language) }
     @Environment(\.notchSettingsPreview) private var preview
     @AppStorage(DefaultsKey.notchAgentsPeriod) private var period = AgentPeriod.today.rawValue
     @AppStorage(DefaultsKey.notchAgentsLimitDisplay) private var display = NotchAgentLimitDisplay.remaining.rawValue
@@ -50,7 +52,9 @@ struct NotchAgentsView: View {
 
     var body: some View {
         Group {
-            if !usage.snapshot.loaded && codexAccounts.isEmpty {
+            if showsSessions {
+                NotchAgentSessionsView(sessions: usage.snapshot.sessions, gateway: magpie ? connections.snapshot.magpie : nil)
+            } else if !usage.snapshot.loaded && codexAccounts.isEmpty {
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(text.loading).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -80,11 +84,17 @@ struct NotchAgentsView: View {
         .frame(width: size.width, height: size.height, alignment: .top)
         .environment(\.locale, l10n.language.formattingLocale())
         .notchBand(trailing: {
+            HStack(spacing: 10) {
+                Button { showsSessions.toggle() } label: {
+                    Label(connectionText[showsSessions ? .overview : .sessions], systemImage: showsSessions ? "square.grid.2x2" : "list.bullet")
+                        .font(.system(size: 10, weight: .medium))
+                }.buttonStyle(.plain)
             Button { showsConnections = true } label: {
                 Label(AgentConnectionStrings(language: l10n.language)[.title], systemImage: "point.3.connected.trianglepath.dotted")
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1).minimumScaleFactor(0.75)
             }.buttonStyle(.plain)
+            }
         })
         .sheet(isPresented: $showsConnections) { AgentConnectionSheet() }
         .onAppear {

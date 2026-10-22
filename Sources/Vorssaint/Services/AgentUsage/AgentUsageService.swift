@@ -63,6 +63,8 @@ final class AgentUsageService: ObservableObject {
     private var cancellation = Cancellation()
     private var timer: Timer?
     private var providers: [AgentProvider] = []
+    private var rootConfiguration = ""
+    private var readerRootConfiguration = ""
     private var pricesInFlight = false
     private var pricesAttempted = Date.distantPast
     private var pricesFailed = false
@@ -116,6 +118,10 @@ final class AgentUsageService: ObservableObject {
     private var lastSave = Date.distantPast
 
     private init() {
+        AgentConnectionsService.shared.onNativeRefresh = { [weak self] in
+            guard let self, self.running, !self.paused else { return }
+            self.queue.async { self.filesChanged([], rescan: true); self.publish() }
+        }
         AgentConnectionsService.shared.onGeminiChange = { [weak self] records in
             self?.receiveGemini(records)
         }
@@ -148,7 +154,9 @@ final class AgentUsageService: ObservableObject {
         // read from its start: both take a fresh reading, which would not
         // resume progress saved for the old set, so it goes at once. Codex
         // accounts keep their checks: they read no log.
-        if running, wanted != providers { stop(keepingProgress: false, pausingAccounts: false) }
+        let roots = AgentLogRoot.configuration(in: .standard)
+        if running, wanted != providers || roots != rootConfiguration { stop(keepingProgress: false, pausingAccounts: false) }
+        rootConfiguration = roots
         if !running {
             running = true
             session += 1
@@ -192,7 +200,7 @@ final class AgentUsageService: ObservableObject {
         startTimer()
         queue.async { [self] in
             guard readerSession >= 0 else { return }
-            watch(AgentLogRoot.all(home: home).filter { enabled.contains($0.provider) })
+            watch(AgentLogRoot.all(home: home, defaults: .standard).filter { enabled.contains($0.provider) })
             filesChanged([], rescan: true)
             startPolling()
             // Time went by meanwhile: a window or the day may have moved on.
@@ -294,7 +302,9 @@ final class AgentUsageService: ObservableObject {
 
     private func start(session: Int, providers: Set<AgentProvider>, cancellation: Cancellation) {
         startTimer()
+        let configuration = rootConfiguration
         queue.async { [self] in
+            readerRootConfiguration = configuration
             readerSession = session
             readerCancellation = cancellation
             enabled = providers
@@ -304,7 +314,7 @@ final class AgentUsageService: ObservableObject {
             loadPrices()
             // Keep the loading state until all initial history has been read.
             let horizon = Date().addingTimeInterval(-Self.horizon)
-            let roots = AgentLogRoot.all(home: home).filter { providers.contains($0.provider) }
+            let roots = AgentLogRoot.all(home: home, defaults: .standard).filter { providers.contains($0.provider) }
             let files = AgentLogReader.discover(roots, since: horizon)
             // Resumes where the last launch stopped, among the logs there now.
             if let saved = AgentUsageArchive.load(), saved.providers == providers {
@@ -506,11 +516,13 @@ final class AgentUsageService: ObservableObject {
     private func read(_ path: String, provider: AgentProvider) -> Bool {
         guard let cancellation = readerCancellation, !cancellation.isCancelled else { return false }
         guard FileManager.default.fileExists(atPath: path) else {
-            cursors[path] = nil
-            return store.forget(file: path)
+            let lost = cursors.removeValue(forKey: path) != nil
+            let removed = store.forget(file: path)
+            return lost || removed
         }
         let cursor = cursors[path] ?? AgentLogCursor(path: path, provider: provider)
         cursors[path] = cursor
+        let previousHealth = cursor.readHealth
         var changed = false
         let now = Date()
         let consume: (Data) -> Void = { [self] line in
@@ -534,7 +546,7 @@ final class AgentUsageService: ObservableObject {
             AgentLogReader.readAppended(cursor, since: now.addingTimeInterval(-Self.horizon),
                                         shouldContinue: { !cancellation.isCancelled }, line: consume)
         }
-        return changed
+        return changed || previousHealth != cursor.readHealth
     }
 
     private func watch(_ roots: [AgentLogRoot]) {
@@ -598,7 +610,7 @@ final class AgentUsageService: ObservableObject {
             // A folder that appears later, like a first Codex session, is
             // picked up without a restart.
             if now.timeIntervalSince(lastRootCheck) > 300 {
-                let roots = AgentLogRoot.all(home: home).filter { enabled.contains($0.provider) }
+                let roots = AgentLogRoot.all(home: home, defaults: .standard).filter { enabled.contains($0.provider) }
                 if roots.filter(\.exists) != watchedRoots {
                     for file in AgentLogReader.discover(roots, since: now.addingTimeInterval(-Self.horizon)) {
                         if read(file.path, provider: file.provider) { changed = true }
@@ -649,10 +661,29 @@ final class AgentUsageService: ObservableObject {
         let checked = enabled.contains(.claude) ? claudeAppSamples.last(where: {
             claudeOrganization == nil || $0.organization == nil || $0.organization == claudeOrganization
         })?.date : nil
+        let configuration = readerRootConfiguration
+        let diagnosticNow = next.now
+        let diagnosticHorizon = diagnosticNow.addingTimeInterval(-Self.horizon)
+        let diagnostics: [AgentConnectionStatus] = enabled.filter { $0 != .gemini }.map { provider in
+            let sources = cursors.values.filter { $0.provider == provider }
+            let records = store.records.lazy.filter { $0.provider == provider && $0.date >= diagnosticHorizon && $0.date <= diagnosticNow }.count
+            let health: AgentConnectionHealth = sources.contains { $0.readHealth == .unreadable } ? .unreadable
+                : records > 0 && sources.contains { $0.readHealth == .ready } ? .ready : .noData
+            var status = AgentConnectionStatus(id: provider.rawValue, health: health, checkedAt: Date(),
+                updatedAt: sources.compactMap(\.readAt).max(), records: records)
+            if health != .unreadable {
+                if sources.contains(where: { $0.readHealth == .ready }) { status.observedCapabilities.insert(.logs) }
+                if health == .ready { status.observedCapabilities.insert(.usage) }
+                if store.live.contains(where: { $0.provider == provider }) { status.observedCapabilities.insert(.taskEvents) }
+                if store.limits[provider] != nil { status.observedCapabilities.insert(.allowance) }
+            }
+            return status
+        }
         let listed = AgentPricing.list.updated
         let prices = listed == AgentPriceList.empty.updated ? nil : listed
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running, self.session == session else { return }
+            for status in diagnostics { AgentConnectionsService.shared.noteLocalRead(status, sourceConfiguration: configuration) }
             if self.claudeAppChecked != checked { self.claudeAppChecked = checked }
             if self.pricesUpdated != prices { self.pricesUpdated = prices }
             if self.snapshot != next { self.snapshot = next }

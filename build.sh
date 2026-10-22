@@ -288,6 +288,8 @@ if (( TEST )); then
         Sources/Vorssaint/Core/NotchLockScreenStrings.swift
         Sources/Vorssaint/Services/Notch/NotchLockScreenSupport.swift
         Sources/Vorssaint/Services/AgentUsage/AgentUsageModels.swift
+        Sources/Vorssaint/Services/AgentUsage/AgentSessionSummary.swift
+        Sources/Vorssaint/Services/AgentUsage/AgentAdapterRegistry.swift
         Sources/Vorssaint/Services/AgentUsage/AgentConnectionModels.swift
         Sources/Vorssaint/Services/AgentUsage/AgentConnectionsService.swift
         Sources/Vorssaint/Services/AgentUsage/MagpieReadOnlyClient.swift

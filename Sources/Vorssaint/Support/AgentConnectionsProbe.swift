@@ -14,6 +14,28 @@ enum AgentConnectionsProbe {
         func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
         func applicationWillTerminate(_ notification: Notification) { onTerminate?() }
     }
+    private final class InspectionState: ObservableObject {
+        var finished = false
+        @Published var sessions: [AgentSessionSummary] = []
+        var statuses: [AgentConnectionStatus] = []
+    }
+    private struct Root: View {
+        @ObservedObject var connections: AgentConnectionsService
+        @ObservedObject var local: InspectionState
+        @ObservedObject private var l10n = L10n.shared
+        let defaults: UserDefaults
+        private var text: AgentConnectionStrings { AgentConnectionStrings(language: l10n.language) }
+        var body: some View {
+            TabView {
+                ScrollView { AgentConnectionCenter(connections: connections, defaults: defaults).padding(24) }
+                    .tabItem { Text(text[.title]) }
+                NotchAgentSessionsView(sessions: local.sessions + AgentSessionSummary.build(
+                    records: connections.snapshot.gemini, sources: [], live: [], providers: [.gemini], now: Date()),
+                    gateway: connections.snapshot.magpie)
+                    .tabItem { Text(text[.sessions]) }
+            }.frame(width: 540, height: 760)
+        }
+    }
     static func runAndExit() -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
@@ -29,13 +51,14 @@ enum AgentConnectionsProbe {
         defaults.set(CommandLine.arguments.contains("--with-magpie"), forKey: DefaultsKey.notchAgentsMagpie)
         let connections = AgentConnectionsService(defaults: defaults)
         delegate.onTerminate = { connections.stop(); defaults.removePersistentDomain(forName: domain) }
-        let content = AgentConnectionCenter(connections: connections, defaults: defaults)
-            .padding(24).frame(width: 540, alignment: .topLeading)
+        let local = InspectionState()
+        let content = Root(connections: connections, local: local, defaults: defaults)
+            .frame(width: 540, alignment: .topLeading)
             .background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 760),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = "Vorssaint · AI Connections · Live local inspection"
+        window.title = "Vorssaint · AI Connections · Phase A · Live local inspection"
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.documentView = host
@@ -45,11 +68,22 @@ enum AgentConnectionsProbe {
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
         connections.synchronize()
+        DispatchQueue.global(qos: .utility).async {
+            let result = AgentSourceInspection.read(home: FileManager.default.homeDirectoryForCurrentUser, defaults: defaults)
+            DispatchQueue.main.async {
+                local.sessions = result.sessions
+                local.statuses = result.statuses
+                local.finished = true
+                for status in result.statuses {
+                    connections.noteLocalRead(status, sourceConfiguration: AgentLogRoot.configuration(in: defaults))
+                }
+            }
+        }
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
             let statuses = connections.snapshot.statuses
-            if statuses.contains(where: { $0.id == "gemini" }),
+            if local.finished, statuses.contains(where: { $0.id == "gemini" }),
                !defaults.bool(forKey: DefaultsKey.notchAgentsMagpie)
                 || statuses.contains(where: { $0.id == "magpie" && $0.health != .checking }) { break }
         }
@@ -103,6 +137,27 @@ enum AgentConnectionsProbe {
                                     to: folder.appendingPathComponent("simulated-\(name)-native.png"))
                     }
                 }
+                let sample = local.sessions + AgentSessionSummary.build(records: connections.snapshot.gemini,
+                    sources: [], live: [], providers: [.gemini], now: Date())
+                for width in [360.0, 390.0, 500.0, 600.0] {
+                    for dark in [true, false] {
+                        let name = "sessions-\(Int(width))-\(dark ? "dark" : "light").png"
+                        let sessions = VStack(alignment: .leading, spacing: 8) {
+                            Text("LIVE SAMPLE · newest file/source").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14)
+                            NotchAgentSessionsView(sessions: sample, gateway: gateway)
+                        }.frame(width: width, height: 680).background(.background).preferredColorScheme(dark ? .dark : .light)
+                        try capture(sessions, width: width, height: 680, to: folder.appendingPathComponent(name))
+                    }
+                }
+                if let first = sample.first {
+                    try capture(AgentSessionDetailView(selection: .local(first)).frame(width: 440, height: 620).background(.background),
+                        width: 440, height: 620, to: folder.appendingPathComponent("session-detail-native.png"))
+                }
+                if let request = gateway?.requests.first {
+                    try capture(AgentSessionDetailView(selection: .gateway(request, 0, gateway?.requestsUpdatedAt, gateway?.requestsHealth ?? .checking))
+                        .frame(width: 440, height: 620).background(.background), width: 440, height: 620,
+                        to: folder.appendingPathComponent("request-detail-native.png"))
+                }
                 // Explicit validation also decodes the oldest local JSON
                 // document outside the UI's 91-day range. Its counters remain
                 // separate and never enter the current usage snapshot.
@@ -122,7 +177,9 @@ enum AgentConnectionsProbe {
                     }
                 }
                 let report: [String: Any] = [
-                    "data": "live-local-read-only", "geminiStatus": gemini?.health.rawValue ?? "unknown",
+                    "data": "live-local-read-only", "localSample": "newest-file-per-enabled-source",
+                    "localSampleSessions": local.sessions.count,
+                    "localReadHealth": Dictionary(uniqueKeysWithValues: local.statuses.map { ($0.id, $0.health.rawValue) }), "geminiStatus": gemini?.health.rawValue ?? "unknown",
                     "geminiRecords": connections.snapshot.gemini.count,
                     "geminiTokens": connections.snapshot.gemini.reduce(0) { $0 + $1.tokens.total },
                     "geminiHistoricalRecordsDecoded": historical.count,

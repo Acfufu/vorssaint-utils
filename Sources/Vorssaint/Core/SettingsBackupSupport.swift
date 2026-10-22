@@ -106,6 +106,7 @@ enum SettingsBackupSupport {
         // never settings to bring to another one.
         DefaultsKey.notchAgentsCodexProfiles,
         DefaultsKey.notchAgentsGeminiRoot,
+        DefaultsKey.notchAgentsLogRoots,
         DefaultsKey.notchAgentsMagpiePort,
         DefaultsKey.dockPreviewRestoreAutohide,
         // The Space arrangement setting to put back, and a Dock restart still
