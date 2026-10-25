@@ -12,6 +12,14 @@ Gemini's prompt count includes cached input. The adapter subtracts that subset b
 
 Gemini does not manufacture task start/end or allowance events from usage records. Unsupported limits remain absent, and inactivity is not task completion.
 
+### Gemini authentication and current availability
+
+This adapter reads local files; it does not sign in to Gemini or verify an account's ability to start a new request. “No usage” means no readable usage within the accounting window, not a successful authentication check.
+
+Google [ended Gemini CLI access through individual Google accounts on June 18, 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/). Code Assist Standard/Enterprise and paid API-key paths remain separate supported options. An individual-account sign-in error directing the user to Antigravity is therefore not resolved by changing Vorssaint's log folder or retrying personal OAuth. Existing Gemini logs remain readable; Antigravity requires its own format and capability assessment and is not covered by the Gemini adapter.
+
+For fresh-task acceptance, record the CLI version, supported authentication path and an actual successful model response before checking new log revisions. Stop at authentication consent or an unsupported-client error; never count a timeout, historical record or fixture as a new task. Vorssaint does not migrate external configurations, import keys or enable paid access during this check.
+
 ## Read-only magpie bridge
 
 The bridge is **off by default**. Enable it in Connections, with magpie running on this Mac. The address is restricted to `127.0.0.1`; the default port is `3425`. The port is machine-specific and excluded from settings backups. No provider credentials are imported, no model/configuration is changed, and the client refuses HTTP redirects.
@@ -41,9 +49,36 @@ VORSSAINT_BUILD_JOBS=2 ./build.sh --dev
 open -n "build/stage.noindex/Vorssaint (Developer).app" --args --preview-agent-connections --with-magpie
 ```
 
-Inspection preferences use a process-specific test domain so simultaneous preview windows remain independent. Add `--capture-agent-connections /absolute/output/directory` to save a native view capture and a report containing only source health and aggregate counts, then exit. Adding `--capture-recovery-scenarios` also captures 360/390/500/600-point gateway cards for simulated offline, partial-access and previous-day/stale states. These images visibly say **SIMULATED** and reuse live counters only to exercise presentation; they are not real gateway outage evidence. This is a Developer inspection window, not proof of OS-level notch positioning, screen permissions or a production release.
+Inspection preferences use a process-specific test domain so simultaneous preview windows remain independent. Manual recheck and source changes run another bounded newest-file sample through `onNativeRefresh`; rapid changes coalesce into one follow-up read. Results publish only for the current generation, providers and root configuration, using the configuration captured before reading. This prevents a disabled source or an older directory sample from republishing and avoids leaving native diagnostics at “Checking” after a switch. The normal shared service retains its existing refresh owner.
+
+Add `--capture-agent-connections /absolute/output/directory` to save a native view capture and a report containing only source health and aggregate counts, then exit. Adding `--capture-recovery-scenarios` also captures 360/390/500/600-point gateway cards for simulated offline, partial-access and previous-day/stale states. These images visibly say **SIMULATED** and reuse live counters only to exercise presentation; they are not real gateway outage evidence. This is a Developer inspection window, not proof of OS-level notch positioning, screen permissions or a production release.
 
 Behavioral coverage is part of `./build.sh --test-suite=agents`: both Gemini formats, revision replacement, cached-input accounting, file replacement/failure, source shutdown, gateway contracts, partial permissions, invalid responses and localized copy. The existing settings and localization suites cover backup boundaries and language coverage. Real source availability and native presentation must still be checked on the machine used for verification.
+
+**Native probe scope.** Changes to presentation diagnostics must preserve the actual host's geometry and input assertions. Developer builds expose these commands:
+
+```sh
+./build/VorssaintDeveloper --hidden-reveal
+./build/VorssaintDeveloper --quick-access-motion --glass
+./build/VorssaintDeveloper --quick-access-clicks --glass
+./build/VorssaintDeveloper --notch-presentation-test --glass
+./build/VorssaintDeveloper --notch-presentation-test --capsule-fit --glass
+```
+
+**Contract.** These flags select the Developer probe instead of the normal application. Exit zero means all assertions in the selected mode passed; a missing screen or assertion failure exits one. Run them sequentially after compilation and record the active displays. The focused reveal/motion modes reuse the standard probe's assertions. Glass bitmap sampling can block the main thread beyond the animation duration; the probe permits a two-second bounded run-loop wait for interaction completion before checking centers, rims and transparent gaps.
+
+| Condition | Required probe result |
+| --- | --- |
+| Completion pending after synchronous bitmap capture | Service the run loop within the bound, then check input |
+| Control still noninteractive at the deadline | Fail, retaining center/rim checks |
+| Center/rim misses, transparent gap takes a click, or hover corridor disappears | Fail |
+| Hidden-reveal geometry/input assertion fails | Fail with elapsed time, visible/target height and interaction state |
+
+**Good/base/bad cases.** A completed glass reveal accepts its controls. Immediate non-glass presentation remains valid. A control that never completes or accepts clicks outside its visible surface fails even when a bitmap rendered successfully.
+
+**Required tests.** `NotchPresentationProbeArgumentTests` exercises every production `Mode` and ordinary launches. The focused native motion probe must reproduce a failure before its sequencing fix and pass afterward; rerun the full glass and fitted-capsule modes to check the original call site. Keep a failed run even when a later run passes. A passing probe is not a VoiceOver session, a full-screen/Spaces check or proof that an intermittent failure was repaired.
+
+**Wrong vs correct.** Elapsed wall time during synchronous bitmap rendering does not prove a main-thread animation callback ran. Wait for bounded interaction readiness and retain the rendered hit checks; do not force `interactive=true` or remove assertions to make the probe pass.
 
 ## Adapter contract for maintainers
 

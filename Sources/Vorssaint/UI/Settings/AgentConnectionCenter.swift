@@ -66,7 +66,7 @@ struct AgentConnectionCenter: View {
 
     private func synchronize() {
         if connections === AgentConnectionsService.shared { NotchService.shared.syncWithPreferences() }
-        else { connections.synchronize() }
+        else { connections.synchronize(); connections.refresh(force: true) }
         preferenceRevision += 1
     }
 

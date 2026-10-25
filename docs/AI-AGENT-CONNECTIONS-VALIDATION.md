@@ -105,3 +105,56 @@ Final native captures are under ignored `build/phase-a-final-native/`, produced 
 `session-detail-native.png` visibly shows short “未定价”; `request-detail-native.png` shows supplier “未报告” and the independently reported cost/provenance. Native session lists cover 360/390/500/600 points in light/dark; inspected captures show no horizontal overlap. Detail sheets, request rows and the native island gateway card use production SwiftUI views with real read-only local data. These are native component/window captures, not proof of system-level notch placement. The interactive Developer inspector remains local only. No push, publication or release.
 
 Final interactive check also reopened the newly built Developer window, expanded the capability matrix, opened the session tab, clicked a real Codex session and confirmed accessibility text contains supplier “未报告” and cost “未定价”. Escape dismissed the detail sheet and returned to the session list. Actual app screenshots are `connections-interaction.png` and `session-detail-interaction.png` in the final native folder. This validates exposed labels and interaction, not an actual VoiceOver user session.
+
+
+## Phase A acceptance diagnosis — 2026-10-25
+
+Starting point: local merge `1a5f250f` includes remote `4f510c07` and the earlier Phase A implementation `812c7b68`. The original host and probe had no upstream changes in this synchronization. Work remains local, with no publication or release. Earlier dated failures above remain part of the record.
+
+### Gemini fresh-task boundary
+
+The installed Gemini CLI **0.65.0** matched npm's current stable version. A bounded invocation in an empty temporary workspace, using plan mode, disabled extensions and no matching allowed MCP server, stopped at the browser-authentication consent prompt. It timed out after **75.11 seconds** without a model response; the owned process group was stopped. This identifies the current attempt as authentication-blocked, rather than evidence of a model request or reader failure. It does not retroactively establish the cause of the two older attempts.
+
+The user then attempted interactive sign-in and reported the unsupported individual Code Assist client / migrate to Antigravity error. Google's [May 19 service announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) and [June 18 maintainer notice](https://github.com/google-gemini/gemini-cli/discussions/28017) confirm that individual-account access ended on June 18, 2026. A stable CLI upgrade or repeated personal OAuth login is not a remedy. Supported enterprise or paid API access is a separate prerequisite; no credentials, billing, external configuration or migration were changed here.
+
+**Result: fresh Gemini task and successive live updates remain externally blocked.** The local reader remains useful for existing logs and supported Gemini CLI authentication paths. Antigravity is a separate future adapter assessment, not an automatically supported replacement. “No usage” in the connection center is a local-file result, not an account-login result.
+
+### Native presentation comparison and fix
+
+Environment: Mac17,4 / macOS 27.0.1, MacOSX26 SDK. Two actual displays were attached. The final AppKit query reported a built-in display at 1710×1107 points, safe-area top 33.5 points, and an external display at 2560×1440 points with no top safe area; both reported a 2× backing scale. `displayMoves=3` means three transitions between those two displays. The probes additionally construct simulated notch/capsule geometries; that does not mean those represent additional physical displays.
+
+| Native check | Observed result |
+| --- | --- |
+| Unmodified upstream `4f510c07`, signed Developer bundle | Passed, 3,084 samples, 52.01 s |
+| Merged `1a5f250f`, signed bundle / raw executable | Both passed, 2,932 / 3,099 samples |
+| Historical concurrency replay: standard probe + selftest + native capture | All passed; probe 3,096 samples, 50.96 s |
+| Native `--quick-access-clicks --glass` | Passed, including control rims and transparent gaps |
+| Original full glass / fitted-capsule glass | Both failed: all nine floating-control hit checks rejected input |
+| Extracted `--quick-access-motion --glass`, before fix | Failed in 10.33 s; every control reported `interactive=false`, `contains=false`, `hit=false` |
+| Same focused probe, after fix | Passed in 8.47 s with all original hit assertions retained |
+| Full glass / fitted-capsule glass after fix | Both passed, 62.67 / 56.63 s; 3 display moves each |
+| Focused `--hidden-reveal`, diagnostic build | Three consecutive passes, 19.15 / 19.21 / 19.30 s |
+| Lower-priority hidden reveal concurrent with native capture | Passed, 18.71 s; capture 17.36 s |
+
+The confirmed glass failure was in **Developer probe sequencing**. Synchronous bitmap capture could occupy the main thread beyond the animation duration; the probe checked interaction before allowing SwiftUI's completion to run. The shared glass-reveal check now permits a bounded two-second run-loop wait for interaction, explicitly fails if it never becomes interactive, and then checks every center, rim, transparent gap and hover corridor. Shipping window-host and quick-access logic were not changed. The focused mode uses the same assertions as the full probe and supplies a short native regression command.
+
+A separate pre-fix fitted-capsule run reproduced one historical “hidden reveal accepted clicks in unrevealed content” assertion. The new `--hidden-reveal` entry and failure context (elapsed time, visible/target height, geometry and interaction state) make that case independently diagnosable. Passing focused runs do **not** prove its intermittent cause is repaired. The original hidden-reveal and simultaneous-shortcut failure remains distinct from the confirmed glass sampling issue.
+
+Evidence is local and ignored under `build/phase-a-acceptance-20261025/`: per-invocation `*.report.json`, `*.stdout.private`, `*.stderr.private`, baseline/build logs and native captures. The baseline worktree was archived after its results were retained in this folder. Private source files and credentials are not copied into this validation document.
+
+
+### Native inspector interaction and final checks
+
+Real native interaction found and fixed another Developer inspection issue: changing a source cleared native diagnostics, but the inspector had only performed its initial sample, leaving the four original sources at “Checking”. The inspector now handles the existing `onNativeRefresh` callback; preference changes on an injected connection service request it too. Reads coalesce, and generation/provider/root checks discard outdated results before publishing. The normal shared service keeps its existing `AgentUsageService` owner.
+
+The native regression switched Gemini off and back on while sampling was in progress. After the replacement sample, Claude/Codex returned to available, OpenCode to partially available when its bounded read reached the deadline, and Copilot to no usage. Gemini restored its source path and no-current-usage state. A partial bounded sample is retained as partial, not relabeled fully available. The earlier failed native state is retained in `native/source-state.private.txt`; the recovered state is in `native/refreshed-source-state.private.txt`.
+
+Additional native checks exercised capability disclosure, a real Codex session detail and Escape dismissal. The detail showed unknown supplier/account/state as “Not reported” and cost as “Unpriced”. Real local captures sampled 100 sessions, Gemini zero current-window records and 6,371 tokens from its historical document only. No magpie service was listening on port 3425 in this run; all three endpoint states and the native card correctly showed offline. Earlier successful gateway snapshots remain historical evidence, not current availability claims.
+
+Final related suites: **66,424 notch + 914 agents + 536 settings + 8,397 localization + 480 metrics = 76,751 checks passed**. The notch harness emitted its known AppKit text-layout diagnostic without failing checks. The native interaction above covers the inspector refresh change; the unit count alone is not evidence of that UI flow. Developer builds, selftest, bundle signature verification and diff/link checks are recorded alongside the native logs.
+
+Acceptance remains partial: Gemini fresh inference requires a supported authorized account/API path; the intermittent hidden-reveal assertion still lacks a confirmed cause/fix. Both attached displays had 2× backing scale, so 1×/mixed-scale display behavior remains unverified. Complete physical camera alignment and interactions, full-screen/Spaces transitions, VoiceOver, Reduce Motion/Transparency settings, minimum-version macOS and long-running soak are not certified by these tests. Phase B/C did not begin.
+
+The final manual recheck refreshed source read times and repopulated the session list with newly read Codex usage; opening its detail and pressing Escape passed again. `native/connections-refreshed-interaction.png`, `native/sessions-refreshed-interaction.png` and `native/session-detail-refreshed-interaction.png` are actual app-window captures after source switching/recheck. `native/manual-recheck-state.private.txt` retains the observed native accessibility state. These are local sample evidence, not a new Gemini task or an actual VoiceOver user session.
+
+The final build log is `final-validated-build.log` (no compiler warnings), followed by `final-validated-selftest.log` (`SELFTEST OK`) and successful strict deep bundle-signature verification. The built source stamp is `1a5f250f-dirty`; the local work commit follows validation. The temporary implicit-strong-capture warning in an intermediate inspection build was fixed and rebuilt before this final gate. No debug-only log statements or test assertions were removed to obtain a pass.

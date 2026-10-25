@@ -87,6 +87,7 @@ enum NotchPresentationProbe {
             // at another size. Neither may reuse the concealed, expanded mask.
             for (index, size) in [geometry.expanded, geometry.expanded, geometry.peek].enumerated() {
                 host.panel.orderOut(nil)
+                let started = CACurrentMediaTime()
                 host.present(size: size, geometry: geometry, animated: true,
                              quickAccess: .initial, revealFromHidden: true, usesGlass: true)
                 if host.quickAccessProbeInteractive && !reduceMotion {
@@ -94,8 +95,11 @@ enum NotchPresentationProbe {
                 }
                 host.panel.orderFrontRegardless()
                 advance(0.08)
+                let context = "opening=\(index) safeArea=\(safeArea) silhouette=\(silhouette)"
+                    + " elapsed=\(CACurrentMediaTime() - started) visibleHeight=\(host.visibleFrame.height)"
+                    + " targetHeight=\(size.height) interactive=\(host.quickAccessProbeInteractive)"
                 if !reduceMotion && !(host.visibleFrame.height > 0 && host.visibleFrame.height < size.height) {
-                    failures.append("hidden reveal has no intermediate frames (opening \(index), safe area \(safeArea))")
+                    failures.append("hidden reveal has no intermediate frames: \(context)")
                 }
                 if abs(host.panel.frame.maxY - screen.frame.maxY) > 0.5
                     || abs(host.contentTopOnScreen - screen.frame.maxY) > 0.5
@@ -103,7 +107,7 @@ enum NotchPresentationProbe {
                     failures.append("hidden reveal detached from the screen edge or lost stationary hover")
                 }
                 if !reduceMotion && host.contains(CGPoint(x: screen.frame.midX, y: host.panel.frame.maxY - size.height + 2)) {
-                    failures.append("hidden reveal accepted clicks in unrevealed content")
+                    failures.append("hidden reveal accepted clicks in unrevealed content: \(context)")
                 }
                 if index == 1 { continue }
                 advance(1)
@@ -406,6 +410,91 @@ enum NotchPresentationProbe {
         exit(failures.isEmpty ? 0 : 1)
     }
 
+    /// Reuses the standard probe's glass reveal and hit checks without the
+    /// unrelated window transitions, for a short native reproduction loop.
+    private static func checkQuickAccessReveal(_ host: NotchWindowHost, geometry: NotchGeometry,
+                                               side: NotchQuickAccessSide, failures: inout [String]) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let configuration = NotchQuickAccessConfiguration(side: side, actions: [.explore, .settings, .module(.timer)])
+        if quickAccessGlass && !reduceMotion {
+            // A drop still inside the translucent island must not show through it.
+            host.present(size: geometry.expanded, geometry: geometry, animated: false, usesGlass: true)
+            host.present(size: geometry.expanded, geometry: geometry, animated: true, quickAccess: configuration, usesGlass: true)
+            let inside = host.quickAccessProbeCenters.map { point in
+                side == .bottom ? CGPoint(x: point.x, y: point.y + 38)
+                    : CGPoint(x: point.x + (side == .left ? 38 : -38), y: point.y)
+            }
+            var covered = 0
+            let deadline = Date().addingTimeInterval(1)
+            while Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.008))
+                covered += inside.filter { (host.quickAccessProbeOpacity(at: $0) ?? 0) > 0.01 }.count
+            }
+            if covered > 0 { failures.append("an emerging drop showed through the glass island on the \(side) side") }
+            // Bitmap sampling can occupy the main thread past the animation's
+            // duration. Let its completion run before testing settled input;
+            // a control that never becomes interactive must still fail.
+            let inputDeadline = Date().addingTimeInterval(2)
+            while !host.quickAccessProbeInteractive && Date() < inputDeadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.008))
+            }
+            if !host.quickAccessProbeInteractive {
+                failures.append("floating controls did not become interactive after the glass reveal on the \(side) side")
+            }
+        }
+        for point in host.quickAccessProbeCenters {
+            let local = host.panel.convertPoint(fromScreen: point)
+            if !host.contains(point) || host.panel.contentView?.hitTest(local) == nil {
+                failures.append("a floating control could not receive a click: side=\(side)"
+                    + " interactive=\(host.quickAccessProbeInteractive) contains=\(host.contains(point))"
+                    + " hit=\(host.panel.contentView?.hitTest(local) != nil)")
+            }
+            // The whole circle takes the click, up to just inside its rim.
+            for step in 0..<16 {
+                let angle = CGFloat(step) * .pi / 8
+                let radius = NotchQuickAccessLayout.diameter / 2 - 2
+                let rim = CGPoint(x: point.x + cos(angle) * radius, y: point.y + sin(angle) * radius)
+                if !host.contains(rim) || host.panel.contentView?.hitTest(host.panel.convertPoint(fromScreen: rim)) == nil {
+                    failures.append("a floating control on the \(side) side missed a click near its rim")
+                    break
+                }
+            }
+            let gap = side == .bottom ? CGPoint(x: point.x, y: point.y + 28)
+                : CGPoint(x: point.x + (side == .left ? 28 : -28), y: point.y)
+            if host.contains(gap) || host.panel.contentView?.hitTest(host.panel.convertPoint(fromScreen: gap)) != nil {
+                failures.append("the transparent gap beside a floating control accepted a click")
+            }
+            let overshoot = side == .bottom ? CGPoint(x: point.x, y: point.y - 34)
+                : CGPoint(x: point.x + (side == .left ? -34 : 34), y: point.y)
+            if !host.containsHover(gap) || !host.containsHover(overshoot) || host.contains(overshoot) {
+                failures.append("hover did not forgive travel around floating controls independently of clicks")
+            }
+        }
+    }
+
+    private static func runQuickAccessMotionAndExit() -> Never {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        guard let screen = NSScreen.main else { print("QUICK ACCESS MOTION FAILED: no display"); exit(1) }
+        let geometry = NotchGeometry(screen: screen.frame, safeAreaTop: screen.safeAreaInsets.top,
+                                     cameraWidth: screen.safeAreaInsets.top > 0 ? 210 : 0)
+        let host = NotchWindowHost(content: AnyView(Color.clear), geometry: geometry, size: geometry.collapsed,
+                                  background: surface, quickAccess: quickAccess)
+        host.panel.alphaValue = 0
+        host.panel.ignoresMouseEvents = true
+        host.panel.orderFrontRegardless()
+        var failures: [String] = []
+        for side in NotchQuickAccessSide.allCases {
+            let configuration = NotchQuickAccessConfiguration(side: side, actions: [.explore, .settings, .module(.timer)])
+            host.present(size: geometry.expanded, geometry: geometry, animated: false, quickAccess: configuration, usesGlass: true)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+            checkQuickAccessReveal(host, geometry: geometry, side: side, failures: &failures)
+        }
+        host.close()
+        print(failures.isEmpty ? "QUICK ACCESS MOTION OK glass=\(quickAccessGlass)"
+              : "QUICK ACCESS MOTION FAILED glass=\(quickAccessGlass)\n" + failures.joined(separator: "\n"))
+        exit(failures.isEmpty ? 0 : 1)
+    }
+
     /// Every flag `runAndExit` dispatches on, in the order it checks them.
     enum Mode: String, CaseIterable {
         case standard = "--notch-presentation-test"
@@ -414,6 +503,8 @@ enum NotchPresentationProbe {
         case previewNotice = "--preview-notice"
         case profileOnly = "--profile-only"
         case quickAccessClicks = "--quick-access-clicks"
+        case hiddenReveal = "--hidden-reveal"
+        case quickAccessMotion = "--quick-access-motion"
     }
 
     /// Any mode selects the probe on its own, so none of them falls through
@@ -437,6 +528,13 @@ enum NotchPresentationProbe {
                 previewNoticeAndExit(title: arguments[index + 1])
             case .profileOnly: runProfileAndExit()
             case .quickAccessClicks: runQuickAccessClicksAndExit()
+            case .quickAccessMotion: runQuickAccessMotionAndExit()
+            case .hiddenReveal:
+                NSApplication.shared.setActivationPolicy(.prohibited)
+                guard let screen = NSScreen.main else { print("HIDDEN REVEAL PROBE FAILED: no display"); exit(1) }
+                let failures = checkHiddenReveal(screen: screen)
+                print(failures.isEmpty ? "HIDDEN REVEAL PROBE OK" : "HIDDEN REVEAL PROBE FAILED\n" + failures.joined(separator: "\n"))
+                exit(failures.isEmpty ? 0 : 1)
             }
         }
         let app = NSApplication.shared
@@ -961,48 +1059,7 @@ enum NotchPresentationProbe {
                     failures.append("a floating control on the \(side) side drew opacity \(opacity), expected \(expected)")
                 }
             }
-            if quickAccessGlass && !reduceMotion {
-                // A drop still inside the translucent island must not show through it.
-                bubbles.present(size: geometry.expanded, geometry: geometry, animated: false, usesGlass: true)
-                bubbles.present(size: geometry.expanded, geometry: geometry, animated: true, quickAccess: configuration, usesGlass: true)
-                let inside = bubbles.quickAccessProbeCenters.map { point in
-                    side == .bottom ? CGPoint(x: point.x, y: point.y + 38)
-                        : CGPoint(x: point.x + (side == .left ? 38 : -38), y: point.y)
-                }
-                var covered = 0
-                let deadline = Date().addingTimeInterval(1)
-                while Date() < deadline {
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.008))
-                    covered += inside.filter { (bubbles.quickAccessProbeOpacity(at: $0) ?? 0) > 0.01 }.count
-                }
-                if covered > 0 { failures.append("an emerging drop showed through the glass island on the \(side) side") }
-            }
-            for point in bubbles.quickAccessProbeCenters {
-                let local = bubbles.panel.convertPoint(fromScreen: point)
-                if !bubbles.contains(point) || bubbles.panel.contentView?.hitTest(local) == nil {
-                    failures.append("a floating control could not receive a click")
-                }
-                // The whole circle takes the click, up to just inside its rim.
-                for step in 0..<16 {
-                    let angle = CGFloat(step) * .pi / 8
-                    let radius = NotchQuickAccessLayout.diameter / 2 - 2
-                    let rim = CGPoint(x: point.x + cos(angle) * radius, y: point.y + sin(angle) * radius)
-                    if !bubbles.contains(rim) || bubbles.panel.contentView?.hitTest(bubbles.panel.convertPoint(fromScreen: rim)) == nil {
-                        failures.append("a floating control on the \(side) side missed a click near its rim")
-                        break
-                    }
-                }
-                let gap = side == .bottom ? CGPoint(x: point.x, y: point.y + 28)
-                    : CGPoint(x: point.x + (side == .left ? 28 : -28), y: point.y)
-                if bubbles.contains(gap) || bubbles.panel.contentView?.hitTest(bubbles.panel.convertPoint(fromScreen: gap)) != nil {
-                    failures.append("the transparent gap beside a floating control accepted a click")
-                }
-                let overshoot = side == .bottom ? CGPoint(x: point.x, y: point.y - 34)
-                    : CGPoint(x: point.x + (side == .left ? -34 : 34), y: point.y)
-                if !bubbles.containsHover(gap) || !bubbles.containsHover(overshoot) || bubbles.contains(overshoot) {
-                    failures.append("hover did not forgive travel around floating controls independently of clicks")
-                }
-            }
+            checkQuickAccessReveal(bubbles, geometry: geometry, side: side, failures: &failures)
             bubbles.present(size: geometry.collapsed, geometry: geometry, animated: true)
             if bubbles.quickAccessProbeInteractive { failures.append("departing floating controls still accepted input") }
             if bubbles.quickAccessProbeTrackingAreas != 0 { failures.append("departing controls retained hover tracking") }

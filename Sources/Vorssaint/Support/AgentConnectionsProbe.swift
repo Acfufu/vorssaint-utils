@@ -18,6 +18,45 @@ enum AgentConnectionsProbe {
         var finished = false
         @Published var sessions: [AgentSessionSummary] = []
         var statuses: [AgentConnectionStatus] = []
+        private var generation = 0
+        private var reading = false
+
+        func refresh(connections: AgentConnectionsService, defaults: UserDefaults) {
+            generation += 1
+            finished = false
+            sessions = []
+            statuses = []
+            // Coalesce rapid source changes into one follow-up read. A stale
+            // sample must not republish sessions or diagnostics after a switch.
+            guard !reading else { return }
+            read(connections: connections, defaults: defaults)
+        }
+
+        private func read(connections: AgentConnectionsService, defaults: UserDefaults) {
+            reading = true
+            let version = generation
+            let configuration = AgentLogRoot.configuration(in: defaults)
+            let providers = NotchAgentSupport.providers(in: defaults)
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let result = AgentSourceInspection.read(home: FileManager.default.homeDirectoryForCurrentUser, defaults: defaults)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.reading = false
+                    guard version == self.generation,
+                          configuration == AgentLogRoot.configuration(in: defaults),
+                          providers == NotchAgentSupport.providers(in: defaults) else {
+                        self.read(connections: connections, defaults: defaults)
+                        return
+                    }
+                    self.sessions = result.sessions
+                    self.statuses = result.statuses
+                    for status in result.statuses {
+                        connections.noteLocalRead(status, sourceConfiguration: configuration)
+                    }
+                    self.finished = true
+                }
+            }
+        }
     }
     private struct Root: View {
         @ObservedObject var connections: AgentConnectionsService
@@ -52,6 +91,10 @@ enum AgentConnectionsProbe {
         let connections = AgentConnectionsService(defaults: defaults)
         delegate.onTerminate = { connections.stop(); defaults.removePersistentDomain(forName: domain) }
         let local = InspectionState()
+        connections.onNativeRefresh = { [weak local, weak connections] in
+            guard let local, let connections else { return }
+            local.refresh(connections: connections, defaults: defaults)
+        }
         let content = Root(connections: connections, local: local, defaults: defaults)
             .frame(width: 540, alignment: .topLeading)
             .background(Color(nsColor: .windowBackgroundColor))
@@ -68,17 +111,7 @@ enum AgentConnectionsProbe {
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
         connections.synchronize()
-        DispatchQueue.global(qos: .utility).async {
-            let result = AgentSourceInspection.read(home: FileManager.default.homeDirectoryForCurrentUser, defaults: defaults)
-            DispatchQueue.main.async {
-                local.sessions = result.sessions
-                local.statuses = result.statuses
-                local.finished = true
-                for status in result.statuses {
-                    connections.noteLocalRead(status, sourceConfiguration: AgentLogRoot.configuration(in: defaults))
-                }
-            }
-        }
+        local.refresh(connections: connections, defaults: defaults)
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
