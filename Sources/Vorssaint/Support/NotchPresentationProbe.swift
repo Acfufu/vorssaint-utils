@@ -70,8 +70,9 @@ enum NotchPresentationProbe {
             && !path.contains(CGPoint(x: x, y: box.maxY - 1))
     }
 
-    private static func checkHiddenReveal(screen: NSScreen) -> [String] {
+    private static func checkHiddenReveal(screen: NSScreen, delayedSampling: Bool = false) -> [String] {
         var failures: [String] = []
+        var samples = 0, intermediateSamples = 0, unrevealedChecks = 0, delayedSamples = 0
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for (safeArea, silhouette): (CGFloat, NotchSilhouette) in [(0, .notch), (32, .notch), (0, .capsule)] {
             let geometry = NotchGeometry(screen: screen.frame, safeAreaTop: safeArea,
@@ -93,21 +94,67 @@ enum NotchPresentationProbe {
                 if host.quickAccessProbeInteractive && !reduceMotion {
                     failures.append("hidden reveal exposed floating controls before the island")
                 }
+                if !reduceMotion && host.motionProbeStart?.height != 0 {
+                    failures.append("hidden reveal reused a concealed mask instead of starting at the edge")
+                }
                 host.panel.orderFrontRegardless()
-                advance(0.08)
-                let context = "opening=\(index) safeArea=\(safeArea) silhouette=\(silhouette)"
-                    + " elapsed=\(CACurrentMediaTime() - started) visibleHeight=\(host.visibleFrame.height)"
-                    + " targetHeight=\(size.height) interactive=\(host.quickAccessProbeInteractive)"
-                if !reduceMotion && !(host.visibleFrame.height > 0 && host.visibleFrame.height < size.height) {
-                    failures.append("hidden reveal has no intermediate frames: \(context)")
+                var sawIntermediate = false, checkedUnrevealed = false
+                var lastContext = ""
+                func sample() {
+                    samples += 1
+                    let visible = host.visibleFrame
+                    let targetPoint = CGPoint(x: screen.frame.midX, y: host.panel.frame.maxY - size.height + 2)
+                    let outsidePoint = CGPoint(x: visible.midX, y: visible.minY - 8)
+                    let targetHit = host.contains(targetPoint)
+                    // Floating controls can legitimately sit below the island.
+                    // Check the surface alone outside its currently drawn bounds.
+                    let outsideHit = host.containsSurface(outsidePoint)
+                    let after = host.visibleFrame
+                    lastContext = "opening=\(index) safeArea=\(safeArea) silhouette=\(silhouette)"
+                        + " elapsed=\(CACurrentMediaTime() - started) visibleHeight=\(visible.height)"
+                        + " afterHeight=\(after.height) targetHeight=\(size.height)"
+                        + " interactive=\(host.quickAccessProbeInteractive)"
+                    if visible.height > 0 && visible.height < size.height {
+                        sawIntermediate = true
+                        intermediateSamples += 1
+                    }
+                    // A delayed run-loop turn can already be in the spring's
+                    // overshoot. The target bottom is then visible, not concealed.
+                    // Bound both sides of the hit read in case the frame advanced.
+                    let lowerEdge = min(visible.minY, after.minY)
+                    if targetPoint.y < lowerEdge - 0.5 {
+                        checkedUnrevealed = true
+                        unrevealedChecks += 1
+                        if targetHit {
+                            failures.append("hidden reveal accepted clicks in unrevealed content: \(lastContext)")
+                        }
+                    }
+                    if outsidePoint.y < lowerEdge - 0.5 && outsideHit {
+                        failures.append("hidden reveal accepted surface clicks below its visible edge: \(lastContext)")
+                    }
+                    if abs(host.panel.frame.maxY - screen.frame.maxY) > 0.5
+                        || abs(host.contentTopOnScreen - screen.frame.maxY) > 0.5
+                        || !host.containsHover(CGPoint(x: screen.frame.midX, y: screen.frame.maxY)) {
+                        failures.append("hidden reveal detached from the screen edge or lost stationary hover: \(lastContext)")
+                    }
                 }
-                if abs(host.panel.frame.maxY - screen.frame.maxY) > 0.5
-                    || abs(host.contentTopOnScreen - screen.frame.maxY) > 0.5
-                    || !host.containsHover(CGPoint(x: screen.frame.midX, y: screen.frame.maxY)) {
-                    failures.append("hidden reveal detached from the screen edge or lost stationary hover")
+                // Observe immediately, before a cold SwiftUI layout can occupy
+                // the next run-loop turn, then throughout the early reveal.
+                sample()
+                let deadline = CACurrentMediaTime() + 0.08
+                repeat {
+                    advance(0.008)
+                    sample()
+                } while CACurrentMediaTime() < deadline
+                if delayedSampling && index != 1 {
+                    // Reproduce a late observation without losing the early
+                    // samples or the interrupted-reveal case below.
+                    advance(0.35)
+                    sample()
+                    delayedSamples += 1
                 }
-                if !reduceMotion && host.contains(CGPoint(x: screen.frame.midX, y: host.panel.frame.maxY - size.height + 2)) {
-                    failures.append("hidden reveal accepted clicks in unrevealed content: \(context)")
+                if !reduceMotion && (!sawIntermediate || !checkedUnrevealed) {
+                    failures.append("hidden reveal did not observe intermediate frames and unrevealed hit rejection: \(lastContext)")
                 }
                 if index == 1 { continue }
                 advance(1)
@@ -189,6 +236,7 @@ enum NotchPresentationProbe {
             if host.panel.isVisible { failures.append("nonanimated withdrawal did not hide the island immediately") }
             host.close()
         }
+        print("HIDDEN REVEAL SAMPLES total=\(samples) intermediate=\(intermediateSamples) unrevealedChecks=\(unrevealedChecks) delayed=\(delayedSamples)")
         return failures
     }
 
@@ -504,6 +552,7 @@ enum NotchPresentationProbe {
         case profileOnly = "--profile-only"
         case quickAccessClicks = "--quick-access-clicks"
         case hiddenReveal = "--hidden-reveal"
+        case hiddenRevealDelayed = "--hidden-reveal-delayed"
         case quickAccessMotion = "--quick-access-motion"
     }
 
@@ -529,10 +578,10 @@ enum NotchPresentationProbe {
             case .profileOnly: runProfileAndExit()
             case .quickAccessClicks: runQuickAccessClicksAndExit()
             case .quickAccessMotion: runQuickAccessMotionAndExit()
-            case .hiddenReveal:
+            case .hiddenReveal, .hiddenRevealDelayed:
                 NSApplication.shared.setActivationPolicy(.prohibited)
                 guard let screen = NSScreen.main else { print("HIDDEN REVEAL PROBE FAILED: no display"); exit(1) }
-                let failures = checkHiddenReveal(screen: screen)
+                let failures = checkHiddenReveal(screen: screen, delayedSampling: mode == .hiddenRevealDelayed)
                 print(failures.isEmpty ? "HIDDEN REVEAL PROBE OK" : "HIDDEN REVEAL PROBE FAILED\n" + failures.joined(separator: "\n"))
                 exit(failures.isEmpty ? 0 : 1)
             }

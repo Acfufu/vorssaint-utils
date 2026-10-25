@@ -59,6 +59,7 @@ Behavioral coverage is part of `./build.sh --test-suite=agents`: both Gemini for
 
 ```sh
 ./build/VorssaintDeveloper --hidden-reveal
+./build/VorssaintDeveloper --hidden-reveal-delayed
 ./build/VorssaintDeveloper --quick-access-motion --glass
 ./build/VorssaintDeveloper --quick-access-clicks --glass
 ./build/VorssaintDeveloper --notch-presentation-test --glass
@@ -67,18 +68,26 @@ Behavioral coverage is part of `./build.sh --test-suite=agents`: both Gemini for
 
 **Contract.** These flags select the Developer probe instead of the normal application. Exit zero means all assertions in the selected mode passed; a missing screen or assertion failure exits one. Run them sequentially after compilation and record the active displays. The focused reveal/motion modes reuse the standard probe's assertions. Glass bitmap sampling can block the main thread beyond the animation duration; the probe permits a two-second bounded run-loop wait for interaction completion before checking centers, rims and transparent gaps.
 
+Hidden reveal samples immediately after ordering the window in, then every run-loop turn over the first 80 ms. Each opening must start with a zero-height motion, expose an intermediate frame and actually check an unrevealed point. The delayed variant adds six 350 ms waits after early observation while retaining the interrupted opening. Every sample checks anchoring, stationary hover, rejection below the current surface and rejection of the target-bottom point while it is still outside both bounds surrounding the hit read. Its `HIDDEN REVEAL SAMPLES` line reports sample, intermediate, unrevealed-check and deliberate-delay counts. Reduce Motion uses the existing nonanimated expectations; it is not forced by the probe.
+
 | Condition | Required probe result |
 | --- | --- |
 | Completion pending after synchronous bitmap capture | Service the run loop within the bound, then check input |
 | Control still noninteractive at the deadline | Fail, retaining center/rim checks |
 | Center/rim misses, transparent gap takes a click, or hover corridor disappears | Fail |
 | Hidden-reveal geometry/input assertion fails | Fail with elapsed time, visible/target height and interaction state |
+| Initial reveal frames or unrevealed-point checks were never observed | Fail; do not silently skip or retry into a pass |
+| A late sample finds the target bottom inside the visible spring overshoot | Its hit is valid; the point below the current surface must still reject input |
 
 **Good/base/bad cases.** A completed glass reveal accepts its controls. Immediate non-glass presentation remains valid. A control that never completes or accepts clicks outside its visible surface fails even when a bitmap rendered successfully.
 
 **Required tests.** `NotchPresentationProbeArgumentTests` exercises every production `Mode` and ordinary launches. The focused native motion probe must reproduce a failure before its sequencing fix and pass afterward; rerun the full glass and fitted-capsule modes to check the original call site. Keep a failed run even when a later run passes. A passing probe is not a VoiceOver session, a full-screen/Spaces check or proof that an intermittent failure was repaired.
 
+For hidden-reveal changes, run both `--hidden-reveal` and `--hidden-reveal-delayed`, retaining nonzero intermediate/unrevealed counts when Reduce Motion is off, then rerun the full ordinary, glass and fitted-capsule combinations. `--profile-only` additionally checks 288 transitions across six simulated menu-bar heights. The opt-in `--mission-control` actually enters and exits Mission Control on the current Mac; it separately verifies concealment/restoration and must not be inferred from the other probes.
+
 **Wrong vs correct.** Elapsed wall time during synchronous bitmap rendering does not prove a main-thread animation callback ran. Wait for bounded interaction readiness and retain the rendered hit checks; do not force `interactive=true` or remove assertions to make the probe pass.
+
+Likewise, `run(until: now + 0.08)` does not guarantee a sample at 80 ms: layout work can overrun that deadline. A target-bottom point is not always unrevealed. Observe the initial frames before yielding and evaluate hit rejection against the surface actually visible at the read; retain a late-sample native regression and the original lifecycle checks.
 
 ## Adapter contract for maintainers
 

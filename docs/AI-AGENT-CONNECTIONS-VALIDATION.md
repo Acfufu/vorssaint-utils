@@ -158,3 +158,53 @@ Acceptance remains partial: Gemini fresh inference requires a supported authoriz
 The final manual recheck refreshed source read times and repopulated the session list with newly read Codex usage; opening its detail and pressing Escape passed again. `native/connections-refreshed-interaction.png`, `native/sessions-refreshed-interaction.png` and `native/session-detail-refreshed-interaction.png` are actual app-window captures after source switching/recheck. `native/manual-recheck-state.private.txt` retains the observed native accessibility state. These are local sample evidence, not a new Gemini task or an actual VoiceOver user session.
 
 The final build log is `final-validated-build.log` (no compiler warnings), followed by `final-validated-selftest.log` (`SELFTEST OK`) and successful strict deep bundle-signature verification. The built source stamp is `1a5f250f-dirty`; the local work commit follows validation. The temporary implicit-strong-capture warning in an intermediate inspection build was fixed and rebuilt before this final gate. No debug-only log statements or test assertions were removed to obtain a pass.
+
+## Hidden-reveal acceptance continuation — 2026-10-25
+
+The user explicitly kept Gemini fresh inference as an external blocker and authorized completing feasible local acceptance. This continuation starts at local checkpoint `e683345c`. The dated unresolved hidden-reveal status above is superseded by the diagnosis below; the Gemini boundary is unchanged.
+
+### Reproduction and cause
+
+The first isolated `--hidden-reveal` run reproduced both historical hidden-reveal assertions. Its first opening reported **1.014458 s elapsed**, **230.7587 pt visible height**, **228 pt target height**, and noninteractive floating controls. The point the old probe called unrevealed was 226 pt below the top, already inside the visible spring overshoot.
+
+Temporary diagnostics separated presentation, ordering and run-loop durations and tested a point 8 pt below the currently visible bottom. A normal diagnostic run passed. Changing only the requested observation wait from 80 ms to 350 ms reproduced the old failure in **all nine openings**; all nine target-bottom points were visible and hit, while all nine outside points rejected input. This confirms a **Developer probe observation error**, not evidence of a shipping window-mask defect. A run-loop deadline does not limit work already executing in that turn, and an overshoot is not a missing initial animation frame.
+
+The fix observes immediately after ordering in and repeatedly during the early reveal, requires a zero-height motion start plus observed intermediate and unrevealed-hit checks for every opening, and evaluates hits against the actual visible bounds before and after the read. It additionally checks the surface below its current bottom, allowing legitimate floating controls in that area. Missing observations still fail; no retry converts them into a pass. Existing repeated-open, interrupted-open, withdrawal, hover, anchoring and nonanimated assertions remain. Shipping `NotchWindowHost` and quick-access animation/input code are unchanged.
+
+`--hidden-reveal-delayed` retains the same early checks, adds six deliberate 350 ms late observations, and preserves the interrupted second opening. Its first post-fix run passed in **24.18 s**, with **93 samples, 87 intermediate/unrevealed checks and six delays**. This is the native regression seam; the existing argument tests also exercise the new dispatch mode. Temporary diagnostic logging and its environment override were removed before final validation.
+
+### Current local checks
+
+Evidence for this continuation is ignored under `build/phase-a-hidden-reveal-20261025/`. `baseline`, `timing` and `delayed-red` retain the red/control evidence; later native invocations have separate result and output files. The reproducible sequential driver is `run_native_regressions.py` in that directory.
+
+- Developer build: no compiler warnings; source stamp `e683345c-dirty`.
+- Selftest: `SELFTEST OK`; strict deep bundle-signature verification passed.
+- **76,752 checks passed:** notch 66,425; agents 914; settings 536; localization 8,397; metrics 480. The notch harness again emitted its existing AppKit text-layout diagnostic without a failed check.
+
+The native result matrix and interaction evidence below record the final checks for this continuation.
+
+| Native command | Result |
+| --- | --- |
+| `--hidden-reveal` | Passed, 19.46 s; 85 intermediate/unrevealed checks |
+| `--hidden-reveal-delayed` | Passed, 24.18 s; 93 samples, six deliberate late observations |
+| `--notch-presentation-test` | Passed, 50.62 s; 3,058 full-probe samples |
+| `--notch-presentation-test --capsule-fit` | Passed, 46.93 s; 2,722 samples |
+| `--notch-presentation-test --glass` | Passed, 59.20 s; 2,976 samples |
+| `--notch-presentation-test --capsule-fit --glass` | Passed, 57.49 s; 2,654 samples |
+| `--quick-access-clicks --glass` | Passed, 2.28 s; native WindowServer center/rim/gap routing |
+| `--profile-only` | Passed, 76.14 s; 7,079 samples, 288 transitions, six menu-bar heights |
+| `--mission-control` | Passed, 13.32 s; real Mission Control entry/exit, concealment, frame changes and restoration |
+
+Each full-probe run included 1,000 repeated updates, one file drop, 42 timer transitions and three moves between the two attached displays. A fresh AppKit query confirmed 1710×1107-point built-in / 2560×1440-point external displays, both 2×, with safe-area tops 33.5 / 0 pt. Reduce Motion, Reduce Transparency and Increase Contrast were false; their system settings were not changed. The probes construct additional simulated geometries on those real displays, not additional physical hardware.
+
+### Native keyboard and window evidence
+
+The freshly built isolated inspector read real local files: Claude, Codex and OpenCode were available; Copilot and Gemini had no current usage; magpie displayed unconnected endpoints. The first real Codex session showed 24M tokens, project `vorssaint-utils`, model `gpt-6-astra`, activity time 14:21, and unknown supplier/account/state plus unpriced cost. These are bounded inspection readings, not proof of a new Gemini request or the complete persistent ledger.
+
+Actual keyboard input verified focusing the native tab group, Right + Space selecting Sessions, Tab focusing the first Codex row, Space opening its detail, and Escape dismissing it and restoring focus to that row. Reopening from the restored focus also passed. Accessibility text and the native sheet screenshot were inspected; this is keyboard/accessibility-API coverage, not a VoiceOver speech session.
+
+The inspector entered macOS full screen through its green window control and returned with Escape, preserving the source and session views. Control-Command-F did not toggle this minimal inspector, so that shortcut is not certified. Its content intentionally remains a fixed 540-point inspection viewport in full screen. This verifies the inspector's window round trip; the separate Mission Control probe verifies production notch-host concealment and restoration. Neither is a comprehensive island-over-full-screen-app / Spaces test.
+
+Current actual window captures and accessibility traces are under `native/` in this continuation's evidence directory: `connections.png`, `sessions.png`, `session-detail.png`, `fullscreen.png`, `fullscreen-restored.png` and `keyboard-*.private.txt`. The interactive detail remains open locally. No mock data or image reconstruction was used for these captures.
+
+**Acceptance status:** the reproduced hidden-reveal failures, glass hit checks, local display geometry matrix, Mission Control behavior and bounded native keyboard/window interactions are closed for this Mac. Gemini fresh inference and successive live Gemini updates remain externally blocked by user direction. Phase A is not universally certified: physical camera pixel alignment, island behavior over arbitrary full-screen apps/Spaces, 1×/mixed-scale displays, VoiceOver speech, alternate system accessibility settings, minimum-version macOS and long-running soak remain unverified. Phase B/C were not started. No push or release.
