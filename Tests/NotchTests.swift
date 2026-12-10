@@ -1444,6 +1444,24 @@ enum NotchTests {
                      "the gap beside the island stays free")
         suite.expect(!NotchMenuBarLayout.statusItemOverlaps(island, statusItems: []),
                      "an empty bar never hides the island")
+        // A hosted slot is reported at its bar window's height (34 points on a
+        // 14" MacBook Pro against a 33.5-point safe area) and the island's
+        // window reaches the outline width past the camera on each side, so a
+        // camera-adjacent overlap carries measurement slack on both edges.
+        let restingCamera = CGRect(x: 762.5, y: 1073.5, width: 185, height: 33.5)
+        let islandWindow = CGRect(x: 760, y: 1071, width: 189, height: 36)
+        let hostedSlot = CGRect(x: 946, y: 1073, width: 38, height: 34)
+        suite.expect(!NotchMenuBarLayout.statusItemOverlaps(islandWindow, statusItems: [hostedSlot], physicalCamera: restingCamera),
+                     "a hosted slot overlapping only by the bar window's height and the outline wing is measurement slack, not an icon")
+        let wingedIsland = CGRect(x: 673.5, y: 874, width: 93, height: 26)
+        let slackSlot = CGRect(x: 764, y: 876, width: 38, height: 24)
+        suite.expect(!NotchMenuBarLayout.statusItemOverlaps(wingedIsland, statusItems: [slackSlot], physicalCamera: camera),
+                     "an overlap within the camera's slack on every edge never yields the island")
+        let openIsland = CGRect(x: 640, y: 870, width: 160, height: 30)
+        suite.expect(NotchMenuBarLayout.statusItemOverlaps(openIsland, statusItems: [slackSlot], physicalCamera: camera),
+                     "an overlap reaching past the camera's slack still yields the island")
+        suite.expect(NotchMenuBarLayout.statusItemOverlaps(openIsland, statusItems: [CGRect(x: 770, y: 876, width: 38, height: 24)], physicalCamera: camera),
+                     "an icon beside the camera keeps owning the overlap")
     }
 
     private static func menuBarHeightContracts(_ suite: TestSuite) {

@@ -3251,13 +3251,25 @@ enum NotchMenuBarLayout {
     }
 
     /// Whether any of `statusItems` covers `frame`.
+    /// A camera-adjacent overlap carries measurement slack: hosted slots are
+    /// reported at their bar window's height (34 points against a 33.5-point
+    /// safe area on a 14" MacBook Pro), and an outlined island's window
+    /// reaches the outline width past the camera on each side. Only an
+    /// overlap leaving the camera's slack band is a real icon.
     static func statusItemOverlaps(_ frame: CGRect, statusItems: [CGRect], physicalCamera: CGRect? = nil) -> Bool {
         guard frame.width > 0, frame.height > 0 else { return false }
         return statusItems.contains {
             let overlap = $0.intersection(frame)
-            return !overlap.isEmpty && physicalCamera?.contains(overlap) != true
+            guard !overlap.isEmpty else { return false }
+            guard let camera = physicalCamera else { return true }
+            return !camera.insetBy(dx: -cameraSlack, dy: -cameraSlack).contains(overlap)
         }
     }
+
+    /// Slack around the physical camera that an overlap may carry without
+    /// counting as a status item: the outline's stroke width, which is also
+    /// the gap between the safe area and the hosted bar window's height.
+    static let cameraSlack: CGFloat = 2
 
     static func sideRoom(screen: CGRect, cameraWidth: CGFloat, barHeight: CGFloat,
                          occupied: [CGRect]) -> CGFloat? {
