@@ -47,7 +47,11 @@ enum NotchMenuBarSpace {
     /// On modern systems Window Server may expose a single window for the bar.
     /// Its AX host has a direct child for each slot. Read each bar once, keeping
     /// individual positive results even if a different slot cannot be measured.
-    static func hostedStatusItems(bars: [CGDirectDisplayID: CGRect], primaryTop: CGFloat) -> [CGDirectDisplayID: [CGRect]] {
+    /// The agent's tree can keep a slot after its item is gone — quitting a
+    /// menu bar extra leaves a ghost that would hold the island's clicks — so
+    /// every slot must match an on-screen status window at the same place.
+    static func hostedStatusItems(bars: [CGDirectDisplayID: CGRect], primaryTop: CGFloat,
+                                  onScreenWindows: [[String: Any]]? = nil) -> [CGDirectDisplayID: [CGRect]] {
         let reader = NotchMenuBarAXReader(primaryTop: primaryTop)
         var result: [CGDirectDisplayID: [CGRect]] = [:]
         for host in NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent") {
@@ -65,12 +69,38 @@ enum NotchMenuBarSpace {
                     guard let frame = reader.frame(slot),
                           NotchMenuBarLayout.isClickableStatusItem(width: frame.width, height: frame.height, alpha: 1,
                                                                   screen: bar, barHeight: bar.height),
-                          bar.contains(CGPoint(x: frame.midX, y: frame.midY)) else { continue }
+                          bar.contains(CGPoint(x: frame.midX, y: frame.midY)),
+                          hostedSlotIsBacked(frame, screen: bar, barHeight: bar.height, primaryTop: primaryTop,
+                                             onScreenWindows: onScreenWindows) else { continue }
                     result[id, default: []].append(frame.intersection(bar))
                 }
             }
         }
         return result
+    }
+
+    /// Whether an agent-reported slot has a status window still on screen.
+    /// Reads the window list once per call; pass `onScreenWindows` to reuse a
+    /// list taken elsewhere. Fails open on a list read failure: dropping every
+    /// slot because CG could not answer would yield the island to nothing.
+    static func hostedSlotIsBacked(_ slot: CGRect, screen: CGRect, barHeight: CGFloat,
+                                   primaryTop: CGFloat, onScreenWindows: [[String: Any]]? = nil) -> Bool {
+        let list: [[String: Any]]?
+        if let onScreenWindows { list = onScreenWindows }
+        else { list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] }
+        guard let windows = list else { return true }
+        let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
+        return windows.contains { entry in
+            guard let layer = entry[kCGWindowLayer as String] as? Int,
+                  layer >= statusLevel, layer <= statusLevel + 1,
+                  let bounds = entry[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = bounds["X"], let y = bounds["Y"],
+                  let width = bounds["Width"], let height = bounds["Height"],
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0
+            else { return false }
+            let window = CGRect(x: x, y: primaryTop - y - height, width: width, height: height)
+            return window.contains(CGPoint(x: slot.midX, y: slot.midY))
+        }
     }
 
     /// Whether a visible status item covers `frame`. CG-only, so an idle

@@ -1462,6 +1462,38 @@ enum NotchTests {
                      "an overlap reaching past the camera's slack still yields the island")
         suite.expect(NotchMenuBarLayout.statusItemOverlaps(openIsland, statusItems: [CGRect(x: 770, y: 876, width: 38, height: 24)], physicalCamera: camera),
                      "an icon beside the camera keeps owning the overlap")
+        // The agent's AX tree can keep a slot after the item's window is gone —
+        // quitting a menu bar extra left a ghost at 946 on a 14" MacBook Pro
+        // while the on-screen list held nothing there. A backed slot survives,
+        // a ghost with no status window at its place fails the cross-check,
+        // and an unreadable window list fails open.
+        let primaryTop: CGFloat = 1107
+        func windowEntry(_ frame: CGRect, layer: Int, alpha: Double = 1) -> [String: Any] {
+            ["kCGWindowLayer": layer, "kCGWindowAlpha": alpha,
+             "kCGWindowBounds": ["X": frame.minX, "Y": primaryTop - frame.maxY,
+                                 "Width": frame.width, "Height": frame.height]]
+        }
+        let bar = CGRect(x: 0, y: primaryTop - 34, width: 1710, height: 34)
+        let backedSlot = CGRect(x: 946, y: primaryTop - 34, width: 38, height: 34)
+        let liveWindows = [windowEntry(CGRect(x: 0, y: primaryTop - 34, width: 1710, height: 34), layer: 24),
+                           windowEntry(backedSlot, layer: 25)]
+        suite.expect(NotchMenuBarSpace.hostedSlotIsBacked(backedSlot, screen: bar, barHeight: 34,
+                                                          primaryTop: primaryTop, onScreenWindows: liveWindows),
+                     "a slot with an on-screen status window at its place stays backed")
+        suite.expect(!NotchMenuBarSpace.hostedSlotIsBacked(backedSlot, screen: bar, barHeight: 34,
+                                                           primaryTop: primaryTop, onScreenWindows: [liveWindows[0]]),
+                     "a slot whose status window left the screen is a ghost and must not hold the island's clicks")
+        suite.expect(!NotchMenuBarSpace.hostedSlotIsBacked(backedSlot, screen: bar, barHeight: 34,
+                                                           primaryTop: primaryTop,
+                                                           onScreenWindows: [windowEntry(backedSlot, layer: 25, alpha: 0)]),
+                     "a transparent status window cannot back a slot")
+        suite.expect(!NotchMenuBarSpace.hostedSlotIsBacked(backedSlot, screen: bar, barHeight: 34,
+                                                           primaryTop: primaryTop,
+                                                           onScreenWindows: [windowEntry(CGRect(x: 100, y: primaryTop - 34, width: 38, height: 34), layer: 25)]),
+                     "a status window elsewhere on the bar cannot back a slot at 946")
+        suite.expect(!NotchMenuBarSpace.hostedSlotIsBacked(backedSlot, screen: bar, barHeight: 34,
+                                                           primaryTop: primaryTop, onScreenWindows: []),
+                     "an on-screen list with no status window leaves the slot a ghost")
     }
 
     private static func menuBarHeightContracts(_ suite: TestSuite) {
